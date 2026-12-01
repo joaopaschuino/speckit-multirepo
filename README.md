@@ -67,20 +67,20 @@ In each **member repository**:
 
 ```sh
 specify extension add multirepo --from \
-  https://github.com/joaopaschuino/speckit-multirepo/archive/refs/tags/v1.0.0.zip
+  https://github.com/joaopaschuino/speckit-multirepo/archive/refs/tags/v1.0.1.zip
 ```
 
 In the **central specs repository**, the two commands above plus:
 
 ```sh
 specify workflow step add multirepo-implement --from \
-  https://github.com/joaopaschuino/speckit-multirepo/releases/download/v1.0.0/step-multirepo-implement-v1.0.0.zip
+  https://github.com/joaopaschuino/speckit-multirepo/releases/download/v1.0.1/step-multirepo-implement-v1.0.1.zip
 specify workflow add multirepo --from \
-  https://raw.githubusercontent.com/joaopaschuino/speckit-multirepo/v1.0.0/workflow/multirepo/workflow.yml
+  https://raw.githubusercontent.com/joaopaschuino/speckit-multirepo/v1.0.1/workflow/multirepo/workflow.yml
 specify workflow add multirepo-check --from \
-  https://raw.githubusercontent.com/joaopaschuino/speckit-multirepo/v1.0.0/workflow/multirepo-check/workflow.yml
+  https://raw.githubusercontent.com/joaopaschuino/speckit-multirepo/v1.0.1/workflow/multirepo-check/workflow.yml
 specify workflow add multirepo-bootstrap --from \
-  https://raw.githubusercontent.com/joaopaschuino/speckit-multirepo/v1.0.0/workflow/multirepo-bootstrap/workflow.yml
+  https://raw.githubusercontent.com/joaopaschuino/speckit-multirepo/v1.0.1/workflow/multirepo-bootstrap/workflow.yml
 ```
 
 (The step install asks an interactive trust confirmation before downloading —
@@ -90,7 +90,7 @@ default-deny; answer `yes`.)
 
 ```sh
 ./install.sh central /path/to/central-repo                # local (--dev) mode
-./install.sh member  /path/to/member-repo --release v1.0.0 # release mode
+./install.sh member  /path/to/member-repo --release v1.0.1 # release mode
 ```
 
 `install.sh` runs, respectively:
@@ -113,9 +113,9 @@ idempotently. Nothing else in your repositories is touched; governance
 bundles are regenerated per dispatch, so there is nothing to migrate.
 
 ```sh
-./install.sh central /path/to/central-repo --release v1.0.0   # or --dev <clone-dir>
-./install.sh member  /path/to/member-a --release v1.0.0
-./install.sh member  /path/to/member-b --release v1.0.0
+./install.sh central /path/to/central-repo --release v1.0.1   # or --dev <clone-dir>
+./install.sh member  /path/to/member-a --release v1.0.1
+./install.sh member  /path/to/member-b --release v1.0.1
 
 specify workflow run multirepo-check   # verify: every member should report ready
 ```

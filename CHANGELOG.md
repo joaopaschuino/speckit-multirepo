@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.0.1] - 2026-12-01
 
 ### Security
 
@@ -35,6 +35,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `step/`, `workflow/`, `docs/` and install tooling no longer land in member
   repositories (the step and workflows still install via
   `specify workflow (step) add`).
+
+### Upgrade
+
+- Re-run the same `install.sh` command you used originally on the central
+  repository and on each member (`--release v1.0.1`). Manifests and
+  configuration stay valid; a manifest member whose `url` or `path` was
+  accepted before but is now rejected by the new validation fails with a
+  `refusing to clone:` error instead of being cloned.
 
 ## [1.0.0] - 2026-11-23
 
