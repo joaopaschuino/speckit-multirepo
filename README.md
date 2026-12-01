@@ -319,6 +319,12 @@ the bootstrap, and points out what is still missing. The bootstrap:
   that has a `url`, creating parent directories (`apps/`, `../`);
 - skips members already present (re-running it is safe) and reports absent
   members without `url` (they are left alone; the run still succeeds);
+- validates each `url` and `path` before running git, and refuses the clone
+  otherwise: `url` must be `https://`, `http://`, `ssh://`, `file://`,
+  scp-like `user@host:path` or a local path (no leading `-`, no other scheme,
+  no `ext::`-style remote helpers), and the resolved `path` must stay inside
+  the central repository's parent directory (`../repo-x` and `apps/web` are
+  fine; `../../x` or `/etc/x` are not);
 - aborts on the first failed clone with the git error (clones completed
   before it are kept). Credential prompts are disabled: authenticate through
   an SSH agent or a git credential helper;
@@ -808,6 +814,14 @@ an upstream RFC.
   member-local constitutions live in the
   member repo by design (their content is embedded in the dispatch-time
   bundle; only workspace and type layers are centralized sources of truth)
+- Input validation (CWE-78): every value from the manifest, the step
+  configuration or a task file passes through
+  `step/multirepo-implement/validation.py` before reaching a subprocess —
+  clone `url`/`path` (see the bootstrap), `git check-ignore` paths, the
+  step's `command` (a bare command name: no paths, spaces or shell
+  metacharacters) and `model`, and the verification argv (exactly
+  `<sh> -c <command>`). The Verification command string itself is shell code
+  by design and is not sanitized
 - Verification is only as strong as the commands in the task file: the
   orchestrator checks exit codes and cannot tell a meaningful suite from a
   trivial one, so review the generated `## Verification` sections. Commands

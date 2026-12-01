@@ -33,6 +33,8 @@ from typing import Any
 
 import yaml
 
+from .validation import UnsafeArgumentError, validate_shell_argv
+
 #: Verification artifacts live here, relative to the feature directory.
 VERIFICATION_DIR = "verification"
 
@@ -244,6 +246,10 @@ def _run_bounded(
     argv: list[str], *, cwd: Path, timeout: float | None
 ) -> tuple[int | None, str, bool]:
     """Run *argv*, merging stdout/stderr; kill its process tree on timeout."""
+    try:
+        argv = validate_shell_argv(argv)
+    except UnsafeArgumentError as exc:
+        return None, f"rejected command: {exc}", False
     popen_kwargs: dict[str, Any] = {}
     if os.name == "posix":
         popen_kwargs["start_new_session"] = True

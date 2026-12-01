@@ -23,6 +23,12 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from .validation import (
+    UnsafeArgumentError,
+    validate_git_url,
+    validate_path_within,
+    validate_relative_arg,
+)
 from .workspace import Member, Workspace
 
 GITIGNORE_HEADER = "# multirepo: member repositories cloned by the bootstrap"
@@ -115,13 +121,27 @@ def bootstrap_workspace(workspace: Workspace, *, dry_run: bool = False) -> dict[
     return result
 
 
+def clone_boundary(root: Path) -> Path:
+    """Directory every clone target must stay inside: the central root's parent.
+
+    Covers both supported layouts — sibling checkouts (``../repo-x``) and
+    members nested in the central repository (``apps/web``) — while
+    rejecting manifest paths that climb further (``../../x``, ``/etc/x``).
+    """
+    return Path(root).resolve().parent
+
+
 def _clone(member: Member, root: Path) -> str | None:
     """Run ``git clone``; return an error message, or ``None`` on success."""
-    assert member.url is not None
     try:
-        member.path.parent.mkdir(parents=True, exist_ok=True)
+        url = validate_git_url(member.url)
+        target = validate_path_within(member.path, clone_boundary(root), name="member path")
+    except UnsafeArgumentError as exc:
+        return f"refusing to clone: {exc}"
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        return f"cannot create {member.path.parent}: {exc}"
+        return f"cannot create {target.parent}: {exc}"
     # Captured output means a credential prompt would be invisible: fail fast
     # instead (credential helpers and SSH agents still work). SSH ignores
     # GIT_TERMINAL_PROMPT and reads passphrases / host-key confirmations
@@ -129,7 +149,7 @@ def _clone(member: Member, root: Path) -> str | None:
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "never"}
     try:
         completed = subprocess.run(
-            ["git", "clone", "--", member.url, str(member.path)],
+            ["git", "clone", "--", url, str(target)],
             cwd=root,
             env=env,
             stdin=subprocess.DEVNULL,
@@ -194,12 +214,13 @@ def _escape_gitignore(path: str) -> str:
 def _is_ignored(root: Path, rel: str, gitignore_text: str) -> bool:
     try:
         completed = subprocess.run(
-            ["git", "check-ignore", "-q", "--", rel],
+            ["git", "check-ignore", "-q", "--", validate_relative_arg(rel, name="gitignore path")],
             cwd=root,
             capture_output=True,
             text=True,
         )
-    except OSError:
+    except (OSError, UnsafeArgumentError):
+        # Unsafe for git: fall back to plain .gitignore matching below.
         completed = None
     if completed is not None and completed.returncode in (0, 1):
         return completed.returncode == 0
