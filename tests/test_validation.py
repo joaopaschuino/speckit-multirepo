@@ -46,6 +46,10 @@ def no_subprocess(monkeypatch):
         "ssh://git@github.com/acme/repo.git",
         "file:///srv/git/repo.git",
         "git@github.com:acme/repo.git",
+        "git.example.com:team/web.git",
+        "host:path",
+        "scheme-looking:path",
+        "config-alias:acme/repo.git",
         "/srv/git/repo",
         "../remotes/repo",
         "remotes/my repo",
@@ -67,7 +71,7 @@ def test_git_url_accepts_allowed_forms(validation, url):
         "https://github.com/acme/repo.git\n--upload-pack=x",
         "https://github.com/acme/repo .git",
         "https://",
-        "host:path",
+        "user@host::sh -c x",
         "",
         None,
         42,
@@ -187,6 +191,31 @@ def test_bootstrap_rejects_malicious_member_before_git(
 def test_is_ignored_never_passes_unsafe_rel_to_git(tmp_path, bootstrap_module, no_subprocess):
     assert bootstrap_module._is_ignored(tmp_path, "-q", "/-q/\n") is True
     assert bootstrap_module._is_ignored(tmp_path, "../outside", "") is False
+    assert no_subprocess == []
+
+
+def test_bootstrap_dry_run_reports_refused_members(
+    tmp_path, workspace_module, bootstrap_module, no_subprocess
+):
+    central = tmp_path / "ws" / "central"
+    central.mkdir(parents=True)
+    write_workspace(
+        central,
+        members=[
+            {"id": "ok", "path": "../repo-ok", "url": "https://github.com/acme/repo.git"},
+            {"id": "evil", "path": "../repo-evil", "url": "ext::sh -c touch% /tmp/pwned"},
+        ],
+    )
+
+    result = bootstrap_module.bootstrap_workspace(
+        workspace_module.load_workspace(central), dry_run=True
+    )
+
+    members = {m["repo"]: m for m in result["members"]}
+    assert members["ok"]["status"] == "would-clone"
+    assert members["evil"]["status"] == "failed"
+    assert "refusing to clone" in members["evil"]["reason"]
+    assert result["failed"] == ["evil"]
     assert no_subprocess == []
 
 

@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Input validation before every subprocess call (CWE-78), centralized in
   `step/multirepo-implement/validation.py`:
   - bootstrap: a member `url` must be `https://`, `http://`, `ssh://`,
-    `file://`, scp-like `user@host:path` or a local path; a leading `-`
+    `file://`, scp-like `[user@]host:path` or a local path; a leading `-`
     (git option injection), other schemes and remote helpers (`ext::`) are
     refused. The resolved member `path` must stay inside the central
     repository's parent directory. Invalid members fail the bootstrap with
@@ -22,7 +22,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     identifier (no paths, whitespace or shell metacharacters), checked at
     `validate`, after expression resolution and again at dispatch;
   - verification runs only `[<absolute sh>, "-c", <command>]`; the command
-    must be non-empty, without control characters, and not start with `-`.
+    must be non-empty, without control characters, and not start with `-`;
+  - the bootstrap dry run applies the same validation, reporting refused
+    members as `failed` instead of `would-clone`.
+- `.extensionignore`: `specify extension add` now installs only the runtime
+  files (`extension.yml`, `commands/`, `scripts/`, `README.md`, `LICENSE`,
+  `config-template.yml`) into `.specify/extensions/multirepo/`. `tests/`,
+  `step/`, `workflow/`, `docs/` and install tooling no longer land in member
+  repositories (the step and workflows still install via
+  `specify workflow (step) add`).
 
 ## [1.0.0] - 2026-11-23
 

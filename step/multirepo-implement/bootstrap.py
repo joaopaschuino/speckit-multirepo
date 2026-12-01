@@ -86,8 +86,22 @@ def bootstrap_workspace(workspace: Workspace, *, dry_run: bool = False) -> dict[
         }
 
     if dry_run:
+        # Preview with the same validation the real run applies: a member the
+        # clone would refuse is reported failed, never would-clone.
+        for member in to_clone:
+            try:
+                validate_clone_target(member, workspace.root)
+            except UnsafeArgumentError as exc:
+                entries[member.id]["status"] = "failed"
+                entries[member.id]["reason"] = f"refusing to clone: {exc}"
+            else:
+                entries[member.id]["status"] = "would-clone"
         ignore_members = [m for m in workspace.members if m.url]
-        return report(ensure_gitignored(workspace.root, ignore_members, write=False))
+        result = report(ensure_gitignored(workspace.root, ignore_members, write=False))
+        failed = [m.id for m in workspace.members if entries[m.id]["status"] == "failed"]
+        if failed:
+            result["failed"] = failed
+        return result
 
     # Shallow paths first, so a member nested inside another member's path
     # is cloned after its parent instead of blocking it.
@@ -131,11 +145,22 @@ def clone_boundary(root: Path) -> Path:
     return Path(root).resolve().parent
 
 
+def validate_clone_target(member: Member, root: Path) -> tuple[str, Path]:
+    """Validate the member's clone source/destination for ``git clone``.
+
+    Raises :class:`UnsafeArgumentError` on any violation; also used by the
+    dry run so its preview matches what a real run would refuse.
+    """
+    return (
+        validate_git_url(member.url),
+        validate_path_within(member.path, clone_boundary(root), name="member path"),
+    )
+
+
 def _clone(member: Member, root: Path) -> str | None:
     """Run ``git clone``; return an error message, or ``None`` on success."""
     try:
-        url = validate_git_url(member.url)
-        target = validate_path_within(member.path, clone_boundary(root), name="member path")
+        url, target = validate_clone_target(member, root)
     except UnsafeArgumentError as exc:
         return f"refusing to clone: {exc}"
     try:

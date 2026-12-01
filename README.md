@@ -321,7 +321,8 @@ the bootstrap, and points out what is still missing. The bootstrap:
   members without `url` (they are left alone; the run still succeeds);
 - validates each `url` and `path` before running git, and refuses the clone
   otherwise: `url` must be `https://`, `http://`, `ssh://`, `file://`,
-  scp-like `user@host:path` or a local path (no leading `-`, no other scheme,
+  scp-like `[user@]host:path` or a local path (no leading `-`, no other
+  scheme,
   no `ext::`-style remote helpers), and the resolved `path` must stay inside
   the central repository's parent directory (`../repo-x` and `apps/web` are
   fine; `../../x` or `/etc/x` are not);
@@ -822,6 +823,10 @@ an upstream RFC.
   metacharacters) and `model`, and the verification argv (exactly
   `<sh> -c <command>`). The Verification command string itself is shell code
   by design and is not sanitized
+- Installing the extension copies only its runtime files into
+  `.specify/extensions/multirepo/` — `.extensionignore` keeps tests, docs,
+  the step/workflow sources (installed separately via `specify workflow
+  (step) add`) and release tooling out of consumer repositories
 - Verification is only as strong as the commands in the task file: the
   orchestrator checks exit codes and cannot tell a meaningful suite from a
   trivial one, so review the generated `## Verification` sections. Commands

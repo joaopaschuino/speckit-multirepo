@@ -27,8 +27,10 @@ ALLOWED_SHELLS = frozenset({"sh"})
 
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 _SCHEME_RE = re.compile(r"^(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*)://(?P<rest>.*)$")
-#: ``user@host:path`` — git's scp-like ssh syntax (e.g. ``git@github.com:o/r.git``).
-_SCP_LIKE_RE = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:(?!/{2})[^\s]+$")
+#: ``[user@]host:path`` — git's scp-like ssh syntax (``git@github.com:o/r.git``,
+#: ``host:path``; the host part must look like a host, never a url scheme).
+#: Colons after the first (``fd::17``, ``user@host::cmd``) are not scp-like.
+_SCP_LIKE_RE = re.compile(r"^(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9.-]*:(?!/{2})[^\s:]+$")
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
 #: A spec-kit command name (``speckit.multirepo.implement``): no path
 #: separators, whitespace or shell metacharacters.
@@ -61,9 +63,10 @@ def validate_git_url(url: object) -> str:
     """Return *url* if it is an allowed ``git clone`` source.
 
     Accepted: ``https://``, ``http://``, ``ssh://``, ``file://`` urls,
-    scp-like ``user@host:path`` (``git@github.com:acme/repo.git``) and local
-    paths. Rejected: a leading ``-``, control characters, whitespace in
-    urls, any other scheme and git remote-helper syntax (``ext::...``).
+    scp-like ``[user@]host:path`` (``git@github.com:acme/repo.git``,
+    ``host:acme/repo.git``) and local paths. Rejected: a leading ``-``,
+    control characters, whitespace in urls, any other scheme and git
+    remote-helper syntax (``ext::...``).
     """
     url = validate_arg(url, name="member url")
     match = _SCHEME_RE.match(url)
