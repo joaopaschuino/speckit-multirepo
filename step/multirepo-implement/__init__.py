@@ -112,6 +112,7 @@ from .workspace import (
     workspace_waves,
 )
 from .bootstrap import BootstrapError, bootstrap_workspace, origin_url
+from .validation import UnsafeArgumentError, validate_command_name, validate_model_name
 from .verification import (
     VERIFICATION_DIR,
     has_task_checkboxes,
@@ -204,6 +205,13 @@ class MultiRepoImplementStep(StepBase):
         errors.extend(self._validate_string(config, "feature"))
         errors.extend(self._validate_string(config, "command"))
         errors.extend(self._validate_string(config, "model"))
+        for field, validator in (("command", validate_command_name), ("model", validate_model_name)):
+            value = config.get(field)
+            if isinstance(value, str) and value.strip() and "{{" not in value:
+                try:
+                    validator(value.strip())
+                except UnsafeArgumentError as exc:
+                    errors.append(f"Multi-repo-implement step {step_id}: {exc}.")
 
         repos = config.get("repos")
         if repos is not None and (
@@ -283,6 +291,14 @@ class MultiRepoImplementStep(StepBase):
         settings = self._resolve_settings(config, context)
 
         output: dict[str, Any] = {"command": settings["command"]}
+
+        # Expressions resolve at run time: re-check what reaches dispatch.
+        try:
+            validate_command_name(settings["command"])
+            if settings["model"] is not None:
+                validate_model_name(settings["model"])
+        except UnsafeArgumentError as exc:
+            return StepResult(status=StepStatus.FAILED, output=output, error=str(exc))
 
         # 1. Workspace manifest.
         try:
@@ -1026,12 +1042,14 @@ class MultiRepoImplementStep(StepBase):
         result.pop("error", None)
         result.pop("timed_out", None)
         try:
+            command = validate_command_name(settings["command"])
+            model = validate_model_name(settings["model"]) if settings["model"] is not None else None
             with streaming_watchdog(timeout if stream else None):
                 dispatch = impl.dispatch_command(
-                    settings["command"],
+                    command,
                     args=args,
                     project_root=member.path,
-                    model=settings["model"],
+                    model=model,
                     timeout=timeout,
                     stream=stream,
                 )
