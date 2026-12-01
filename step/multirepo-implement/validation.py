@@ -29,8 +29,10 @@ _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 _SCHEME_RE = re.compile(r"^(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*)://(?P<rest>.*)$")
 #: ``[user@]host:path`` — git's scp-like ssh syntax (``git@github.com:o/r.git``,
 #: ``host:path``; the host part must look like a host, never a url scheme).
-#: Colons after the first (``fd::17``, ``user@host::cmd``) are not scp-like.
-_SCP_LIKE_RE = re.compile(r"^(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9.-]*:(?!/{2})[^\s:]+$")
+#: Everything after the first colon is the path, which may hold colons
+#: (``host:/srv/team:repo.git``) but not start with one (``::x`` right after
+#: the colon is the ``transport::address`` remote-helper form, e.g. ``fd::17``).
+_SCP_LIKE_RE = re.compile(r"^(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9.-]*:(?!/{2}|:)[^\s]+$")
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
 #: A spec-kit command name (``speckit.multirepo.implement``): no path
 #: separators, whitespace or shell metacharacters.
