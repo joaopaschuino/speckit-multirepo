@@ -89,6 +89,16 @@ def test_fresh_install_then_upgrade(tmp_path):
     installed = (member / ".specify" / "extensions.yml").read_text(encoding="utf-8")
     assert "- multirepo" in installed
 
+    # The extension package lands with only its runtime files
+    # (.extensionignore): no tests/, step/, workflow/, docs/ or tooling.
+    ext_dir = member / ".specify" / "extensions" / "multirepo"
+    assert (ext_dir / "commands").is_dir() and (ext_dir / "scripts").is_dir()
+    for excluded in ("tests", "step", "workflow", "docs", "install.sh", ".git"):
+        assert not (ext_dir / excluded).exists(), f"{excluded} installed"
+    # The central repo gets the step + workflows via `workflow (step) add`,
+    # independent of the extension package contents.
+    assert (central / ".specify" / "workflows" / "steps" / "multirepo-implement" / "__init__.py").is_file()
+
     # -- upgrade: re-running replaces components in place -------------------
     result = run_install("central", central)
     assert result.returncode == 0, (
