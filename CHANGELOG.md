@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `scripts/python/check_prerequisites.py` now runs Spec Kit's core script
+  in-process with `runpy.run_path` instead of re-spawning the interpreter via
+  `subprocess.run`, so `sys.argv` no longer reaches a subprocess sink. Arguments
+  and exit codes are unchanged.
 - Input validation before every subprocess call (CWE-78), centralized in
   `step/multirepo-implement/validation.py`:
   - bootstrap: a member `url` must be `https://`, `http://`, `ssh://`,
