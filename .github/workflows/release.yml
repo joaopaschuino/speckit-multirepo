@@ -1,0 +1,57 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+      - '!v*-*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish stable release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate tag matches extension.yml and release does not exist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "error: tag '${tag}' is not a stable semver tag (expected vX.Y.Z)" >&2
+            exit 1
+          fi
+
+          tag_version="${tag#v}"
+          ext_version="$(sed -n 's/^  version: "\(.*\)"/\1/p' extension.yml | head -1)"
+          if [ -z "$ext_version" ]; then
+            echo "error: cannot read version from extension.yml" >&2
+            exit 1
+          fi
+          if [ "$tag_version" != "$ext_version" ]; then
+            echo "error: tag version '${tag_version}' does not match extension.yml version '${ext_version}'" >&2
+            exit 1
+          fi
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "error: GitHub release '${tag}' already exists" >&2
+            exit 1
+          fi
+          echo "OK: tag ${tag} matches extension.yml (${ext_version}) and no release exists yet"
+
+      - name: Build release artifact
+        run: ./make-release.sh
+
+      - name: Publish stable release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          prerelease: false
+          generate_release_notes: true
+          files: dist/step-multirepo-implement-*.zip
