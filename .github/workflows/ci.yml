@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - develop
+      - main
+  pull_request:
+    branches:
+      - develop
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # step/multirepo-implement and tests import specify_cli, which requires Python >=3.11
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest pyyaml "specify-cli>=1.1.0"
+
+      - name: Run pytest
+        run: python -m pytest tests/ -v
+
+  lint-shell:
+    name: Lint shell scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Syntax check (bash -n) and shellcheck
+        run: |
+          set -euo pipefail
+          mapfile -t scripts < <(find . -path './.git' -prune -o -type f -name '*.sh' -print | sort)
+          if [ "${#scripts[@]}" -eq 0 ]; then
+            echo "error: no shell scripts found" >&2
+            exit 1
+          fi
+          for script in "${scripts[@]}"; do
+            echo "bash -n $script"
+            bash -n "$script"
+          done
+          if command -v shellcheck >/dev/null 2>&1; then
+            echo "shellcheck ${scripts[*]}"
+            shellcheck "${scripts[@]}"
+          else
+            echo "shellcheck not available, skipping"
+          fi
+
+  check-version:
+    name: Validate extension.yml version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check version convention
+        env:
+          TARGET_BRANCH: ${{ github.event_name == 'pull_request' && github.base_ref || github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          target_branch = os.environ["TARGET_BRANCH"]
+          manifest = Path("extension.yml").read_text(encoding="utf-8")
+          match = re.search(r'^  version:\s*"([^"]+)"\s*$', manifest, re.MULTILINE)
+          if not match:
+              sys.exit("error: cannot read extension.version from extension.yml")
+          version = match.group(1)
+
+          if target_branch == "main":
+              if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+                  sys.exit(
+                      f"error: main requires a stable semver version (X.Y.Z) in extension.yml, found '{version}'"
+                  )
+              print(f"OK: main extension.yml version is stable ({version})")
+              sys.exit(0)
+
+          if target_branch == "develop":
+              beta_match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)-beta", version)
+              if not beta_match:
+                  sys.exit(
+                      f"error: develop requires 'X.Y.Z-beta' in extension.yml, found '{version}'"
+                  )
+              dev_tuple = tuple(int(part) for part in beta_match.groups())
+              dev_base = ".".join(beta_match.groups())
+
+              tags_out = subprocess.check_output(["git", "tag", "-l", "v*"], text=True)
+              stable_versions = []
+              for raw_tag in tags_out.splitlines():
+                  tag = raw_tag.strip()
+                  m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", tag)
+                  if m:
+                      stable_versions.append((tuple(int(p) for p in m.groups()), tag))
+
+              if stable_versions:
+                  latest_tuple, latest_tag = max(stable_versions, key=lambda item: item[0])
+                  if dev_tuple <= latest_tuple:
+                      sys.exit(
+                          f"error: develop extension.yml version '{version}' (base {dev_base}) "
+                          f"must be greater than latest stable tag '{latest_tag}'. "
+                          f"Bump extension.yml to the next version with '-beta' suffix."
+                      )
+                  print(
+                      f"OK: develop extension.yml version '{version}' is ahead of latest stable tag '{latest_tag}'"
+                  )
+              else:
+                  print(f"OK: develop extension.yml version is '{version}' (no stable tags yet)")
+          PY

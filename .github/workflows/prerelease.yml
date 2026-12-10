@@ -1,0 +1,89 @@
+name: Prerelease
+
+on:
+  push:
+    branches:
+      - develop
+
+permissions:
+  contents: write
+
+concurrency:
+  group: prerelease-develop
+  cancel-in-progress: false
+
+jobs:
+  prerelease:
+    name: Build and publish beta prerelease
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute beta version and tag
+        id: version
+        run: |
+          set -euo pipefail
+          raw_version="$(sed -n 's/^  version: "\(.*\)"/\1/p' extension.yml | head -1)"
+          if [[ ! "$raw_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta$ ]]; then
+            echo "error: expected extension.yml version in 'X.Y.Z-beta' format on develop, got '${raw_version}'" >&2
+            exit 1
+          fi
+          base="${raw_version%-beta}"
+          full_version="${base}-beta.${GITHUB_RUN_NUMBER}"
+          tag="v${full_version}"
+          echo "full_version=${full_version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "Prepared prerelease ${tag} (from ${raw_version})"
+
+      - name: Stamp extension.yml and push prerelease tag
+        env:
+          FULL_VERSION: ${{ steps.version.outputs.full_version }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          sed -i "s/^  version: \".*\"/  version: \"${FULL_VERSION}\"/" extension.yml
+          grep -q "^  version: \"${FULL_VERSION}\"$" extension.yml
+
+          # Tag a detached commit so GitHub's tag archive (used by install.sh --release)
+          # carries the stamped version and passes require_installed "${release#v}"
+          # without adding bot commits to develop.
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --detach HEAD
+          git add extension.yml
+          git commit -m "chore(prerelease): stamp ${TAG}"
+          git tag -a "${TAG}" -m "Prerelease ${TAG} (commit ${GITHUB_SHA})"
+          git push origin "refs/tags/${TAG}"
+
+      - name: Build release artifact
+        run: ./make-release.sh "${{ steps.version.outputs.full_version }}"
+
+      - name: Publish prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: ${{ steps.version.outputs.tag }}
+          prerelease: true
+          files: dist/step-multirepo-implement-*.zip
+          body: |
+            Automated beta prerelease from `develop`.
+
+            - **Commit**: `${{ github.sha }}`
+            - **Install (central)**: `./install.sh central <project-dir> --release ${{ steps.version.outputs.tag }}`
+            - **Install (member)**: `./install.sh member <project-dir> --release ${{ steps.version.outputs.tag }}`
+
+      - name: Prune old beta prereleases (keep 5 most recent)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          old_tags="$(
+            gh release list --limit 100 --json tagName,isPrerelease,createdAt \
+              --jq '[.[] | select(.isPrerelease and (.tagName | test("-beta\\.")))] | sort_by(.createdAt) | reverse | .[5:] | .[].tagName'
+          )"
+          for old_tag in $old_tags; do
+            echo "Deleting old beta prerelease: ${old_tag}"
+            gh release delete "${old_tag}" --yes --cleanup-tag
+          done

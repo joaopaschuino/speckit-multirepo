@@ -89,8 +89,9 @@ default-deny; answer `yes`.)
 ### From a clone
 
 ```sh
-./install.sh central /path/to/central-repo                # local (--dev) mode
-./install.sh member  /path/to/member-repo --release v1.0.0 # release mode
+./install.sh central /path/to/central-repo                       # local (--dev) mode
+./install.sh member  /path/to/member-repo --release v1.0.0       # stable release
+./install.sh member  /path/to/member-repo --release v1.1.0-beta.1 # beta prerelease (from develop)
 ```
 
 `install.sh` runs, respectively:
@@ -857,16 +858,39 @@ real CLI and runs/resumes a workflow against a fake agent executable
 
 ## Releasing
 
+Releases and beta prereleases are automated via GitHub Actions (see
+[CONTRIBUTING.md](CONTRIBUTING.md) for the full branching and versioning flow):
+
+- **`main`** holds the last stable version (`version: "X.Y.Z"` in `extension.yml`).
+- **`develop`** always targets the **next** version with a `-beta` suffix
+  (`version: "X.(Y+1).Z-beta"`). Every push to `develop` triggers
+  `.github/workflows/prerelease.yml`, which stamps `<base>-beta.<run_number>`
+  into a tagged commit, builds the step archive with `./make-release.sh`, and
+  publishes a GitHub prerelease (`vX.Y.Z-beta.N`, keeping the 5 most recent).
+- **Stable release**: open a release PR `develop → main` removing the `-beta`
+  suffix (`1.1.0-beta` → `1.1.0`) and updating `CHANGELOG.md` and README URLs.
+  After merging to `main`, push the stable tag:
+  ```sh
+  git tag vX.Y.Z && git push origin vX.Y.Z
+  ```
+  `.github/workflows/release.yml` validates that the tag matches `extension.yml`,
+  runs `./make-release.sh`, and publishes the stable GitHub release with
+  `dist/step-multirepo-implement-vX.Y.Z.zip`.
+- **Back-merge**: merge `main` back into `develop` and bump `extension.yml` to
+  the next `-beta` version (minor by default, e.g. `1.2.0-beta`; patch for
+  hotfixes). CI fails on `develop` if `extension.yml` (without `-beta`) is
+  `<=` the latest stable `v*` tag.
+
+Users can install either channel with `install.sh`:
+
 ```sh
-./make-release.sh            # builds dist/step-multirepo-implement-vX.Y.Z.zip
-git tag vX.Y.Z && git push origin vX.Y.Z
-gh release create vX.Y.Z dist/step-multirepo-implement-vX.Y.Z.zip --title vX.Y.Z
+./install.sh central /path/to/central-repo --release vX.Y.Z         # stable
+./install.sh central /path/to/central-repo --release vX.Y.Z-beta.N  # beta prerelease
 ```
 
 The extension installs straight from the tag archive; the custom step ships
 as a dedicated release asset because `specify workflow step add --from`
-expects `step.yml` at the archive root. Update `extension.yml` version,
-`CHANGELOG.md`, and the README install URLs together (semver). Before
-tagging, smoke-test both install paths on a scratch workspace: a fresh
-`install.sh` run and a re-run over an existing install (the upgrade path).
+expects `step.yml` at the archive root. Before tagging a stable release,
+smoke-test both install paths on a scratch workspace: a fresh `install.sh`
+run and a re-run over an existing install (the upgrade path).
 
