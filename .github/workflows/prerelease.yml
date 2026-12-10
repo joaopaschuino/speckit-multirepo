@@ -31,6 +31,31 @@ jobs:
             exit 1
           fi
           base="${raw_version%-beta}"
+
+          python3 - "$base" "$raw_version" <<'PY'
+          import re
+          import subprocess
+          import sys
+
+          base, raw_version = sys.argv[1], sys.argv[2]
+          dev_tuple = tuple(int(p) for p in base.split("."))
+          tags_out = subprocess.check_output(["git", "tag", "-l", "v*"], text=True)
+          stable_versions = []
+          for raw_tag in tags_out.splitlines():
+              tag = raw_tag.strip()
+              m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", tag)
+              if m:
+                  stable_versions.append((tuple(int(p) for p in m.groups()), tag))
+          if stable_versions:
+              latest_tuple, latest_tag = max(stable_versions, key=lambda item: item[0])
+              if dev_tuple <= latest_tuple:
+                  sys.exit(
+                      f"error: refusing to publish prerelease for '{raw_version}' "
+                      f"(base {base} <= latest stable tag '{latest_tag}'). "
+                      f"Bump extension.yml on develop first."
+                  )
+          PY
+
           full_version="${base}-beta.${GITHUB_RUN_NUMBER}"
           tag="v${full_version}"
           echo "full_version=${full_version}" >> "$GITHUB_OUTPUT"
