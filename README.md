@@ -364,7 +364,9 @@ of its own git repository, never for mono-repo subdirectories — and
   persist_feature: false            # keep feature.json in members
   stop_on_failure: true             # halt before the next wave on failure
   dry_run: false                    # report readiness and waves, dispatch nothing
+  bootstrap: false                  # clone absent members from their url instead (see Bootstrapping)
   missing: error                    # error | skip for locally-absent members
+  model: ""                         # model for every dispatched agent (default: the integration's)
 ```
 
 Settings are parsed strictly, both as literal values and as `{{ … }}`
@@ -375,18 +377,21 @@ value that does not parse fails the step before anything is dispatched — a
 typo such as `-i dry_run=ture` never turns into a real run.
 
 Output (usable in later steps / gates via `{{ steps.implement.output.* }}`):
+`command` (the dispatched command), `workspace` (the workspace id),
 `feature`, `waves` (list of member-id lists), `results` (per-member
 `repo`, `wave`, `status` completed|failed|skipped|missing|not-ready,
 `exit_code`, `tasks_file`, `attempts`, `timed_out`, and `verification` —
-`status` verified|failed|skipped plus each command's `exit_code`,
+`status` verified|incomplete|failed|skipped plus each command's `exit_code`,
 `expected_exit`, `status`, and log tail), `failed`, `missing`, `not_ready`,
-`verification` (member id → verified|failed|skipped),
+`stopped_after_wave` (index of the wave after which a failure halted the
+run, or null), `verification` (member id → verified|incomplete|failed|skipped),
 `verification_summary` (one line), `verification_report` (path of the
 Markdown report the review gate shows), and `members` (the readiness
 report; every declared member on dry runs, with `status`, `reason`,
 `integration`, `constitution`, `domain`, `communicates_with`, `participant`,
-and `verify_only`). Dry runs also return `topology`, a Mermaid flowchart of
-the workspace's domains, dependency edges, and communication edges.
+and `verify_only`). Dry runs also return `dry_run` (true) and `topology`, a
+Mermaid flowchart of the workspace's domains, dependency edges, and
+communication edges.
 
 Dispatch details: each member's agent CLI runs headless (`claude -p …`,
 `copilot -p … --yolo`, …) with `cwd` = the member repo. Environment for every

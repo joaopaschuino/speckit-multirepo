@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 
+from .contract import CheckResult, MemberResult, PageStatus, VerificationOutcome
 from .tasks import strip_examples
 from .validation import UnsafeArgumentError, validate_shell_argv
 
@@ -107,7 +108,7 @@ def run_verification(
     log_path: Path,
     attempt: int,
     label: str,
-) -> dict[str, Any]:
+) -> VerificationOutcome:
     """Run every command in a POSIX shell with *cwd* as working directory.
 
     All commands run (a failure does not short-circuit the rest), so retry
@@ -117,7 +118,7 @@ def run_verification(
     "commands": [...]}``.
     """
     shell = shutil.which("sh")
-    results: list[dict[str, Any]] = []
+    results: list[CheckResult] = []
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("a", encoding="utf-8") as log:
         log.write(f"### attempt {attempt} ({label})\n")
@@ -295,7 +296,7 @@ def write_feedback(
     feedback_path: Path,
     member_id: str,
     tasks_file: str,
-    verification: dict[str, Any],
+    verification: VerificationOutcome,
     log_path: Path,
 ) -> Path:
     """Write the retry feedback file handed to the member's next dispatch."""
@@ -364,7 +365,7 @@ def write_feedback(
     return feedback_path
 
 
-def update_orchestration_status(tasks_md: Path, member_id: str, status: str) -> bool:
+def update_orchestration_status(tasks_md: Path, member_id: str, status: PageStatus) -> bool:
     """Set *member_id*'s Status cell in the orchestration page table.
 
     The table is the one whose header row names both a ``Member`` and a
@@ -430,7 +431,7 @@ def _split_row(row: str) -> list[str]:
     return inner.split("|")
 
 
-def write_report(report_path: Path, feature_dir: Path, results: list[dict[str, Any]]) -> Path:
+def write_report(report_path: Path, feature_dir: Path, results: list[MemberResult]) -> Path:
     """Write the run's verification report (shown at the review gate)."""
     lines = [
         f"# Verification report — {feature_dir.name}",
@@ -439,15 +440,15 @@ def write_report(report_path: Path, feature_dir: Path, results: list[dict[str, A
         "|--------|----------|--------------|----------|---------------|",
     ]
     for result in results:
-        verification = result.get("verification") or {}
+        verification = result.get("verification")
         failed_checks = [
-            c["name"] for c in verification.get("commands", []) if c["status"] != "passed"
+            c["name"] for c in (verification["commands"] if verification else []) if c["status"] != "passed"
         ]
         lines.append(
             "| {repo} | {status} | {verification} | {attempts} | {failed} |".format(
                 repo=result["repo"],
                 status=result["status"],
-                verification=verification.get("status", "—"),
+                verification=verification["status"] if verification else "—",
                 attempts=result.get("attempts", 0),
                 failed=", ".join(failed_checks) or "—",
             )

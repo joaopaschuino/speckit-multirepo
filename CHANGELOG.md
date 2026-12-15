@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was reported as `]` in the `incomplete` error and the retry feedback. Task
   files are now read through a single grammar
   (`step/multirepo_implement/tasks.py`), covered by property-based tests.
+- The README's step reference omitted the `model` and `bootstrap` settings,
+  the `incomplete` verification status, and the `command`, `workspace`,
+  `stopped_after_wave` and `dry_run` output keys. Statuses and per-member
+  result shapes are now typed (`step/multirepo_implement/contract.py`), and
+  tests fail when the README, the step docstring or the orchestrate command
+  drift from them.
 
 ### Changed
 
