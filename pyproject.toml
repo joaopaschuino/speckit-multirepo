@@ -1,0 +1,42 @@
+# Development tooling only: the extension itself is not a Python package
+# (Spec Kit installs it from the tag archive; see .extensionignore).
+[project]
+name = "speckit-multirepo-dev"
+version = "0"
+requires-python = ">=3.11"
+
+[dependency-groups]
+dev = [
+    "mypy==2.4.1",
+    "pytest==9.2.0",
+    "pyyaml==6.0.4",
+    "ruff==0.17.6",
+    "shellcheck-py==0.11.0.1",
+    "specify-cli==1.4.8",
+    "types-pyyaml==6.0.12.20261206",
+]
+
+[tool.uv]
+package = false
+exclude-newer = "2026-12-08T00:00:00Z"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py311"
+extend-exclude = [".mypy-shim"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B", "UP", "PLW1510"]
+
+[tool.mypy]
+python_version = "3.11"
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+
+[[tool.mypy.overrides]]
+# Spec Kit ships no py.typed marker; check against its real signatures anyway.
+module = ["specify_cli", "specify_cli.*"]
+follow_untyped_imports = true

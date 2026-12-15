@@ -1,9 +1,6 @@
 """Shared fixtures for the multirepo extension test suite.
 
-Run with the spec-kit checkout's virtualenv::
-
-    uv sync --extra test
-    .venv/bin/python -m pytest multirepo/tests
+Run with ``scripts/dev/check.sh test`` (see README → Development).
 """
 
 from __future__ import annotations

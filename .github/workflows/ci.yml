@@ -16,6 +16,8 @@ permissions:
   contents: read
 
 jobs:
+  # Every job runs scripts/dev/check.sh, the same entry point used locally, with
+  # tool versions locked in uv.lock.
   test:
     name: Test (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
@@ -26,43 +28,45 @@ jobs:
         python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
         with:
+          # Tags: the upgrade tests install from the v0.8.0 archive.
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.13.13"
           python-version: ${{ matrix.python-version }}
 
-      - name: Install test dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install pytest pyyaml "specify-cli>=1.1.0"
+      - name: Run tests
+        run: scripts/dev/check.sh test -v -rs
 
-      - name: Run pytest
-        run: python -m pytest tests/ -v
-
-  lint-shell:
-    name: Lint shell scripts
+  lint:
+    name: Lint (ruff, bash -n, shellcheck)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Syntax check (bash -n) and shellcheck
-        run: |
-          set -euo pipefail
-          mapfile -t scripts < <(find . -path './.git' -prune -o -type f -name '*.sh' -print | sort)
-          if [ "${#scripts[@]}" -eq 0 ]; then
-            echo "error: no shell scripts found" >&2
-            exit 1
-          fi
-          for script in "${scripts[@]}"; do
-            echo "bash -n $script"
-            bash -n "$script"
-          done
-          if command -v shellcheck >/dev/null 2>&1; then
-            echo "shellcheck ${scripts[*]}"
-            shellcheck "${scripts[@]}"
-          else
-            echo "shellcheck not available, skipping"
-          fi
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.13.13"
+          python-version: "3.11"
+
+      - name: Lint
+        run: scripts/dev/check.sh lint
+
+  types:
+    name: Type check (mypy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.13.13"
+          python-version: "3.11"
+
+      - name: Type check
+        run: scripts/dev/check.sh types
 
   check-version:
     name: Validate extension.yml version

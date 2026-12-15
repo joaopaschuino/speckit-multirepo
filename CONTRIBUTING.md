@@ -31,8 +31,11 @@ feature/* ──(PR)──▶ develop ──(push)──▶ prerelease vX.Y.Z-be
 
 Runs on every `push` and `pull_request` targeting `develop`, `main`, or `release/*`:
 
-- **`test`**: runs `python -m pytest tests/ -v` on `ubuntu-latest` across Python `3.11`, `3.12`, and `3.13` with `pytest`, `pyyaml`, and `specify-cli>=1.1.0` (`step/multirepo-implement` and `tests/` import `specify_cli`, which requires Python `>=3.11`).
-- **`lint-shell`**: runs `bash -n` across all `.sh` files (`install.sh`, `governance-note.sh`, `make-release.sh`, `scripts/bash/**`) and `shellcheck` when available.
+The `test`, `lint`, and `types` jobs run `scripts/dev/check.sh`, the same entry point used locally, with the tool versions locked in `uv.lock`:
+
+- **`test`**: `scripts/dev/check.sh test` across Python `3.11`, `3.12`, and `3.13` (`specify_cli` requires Python `>=3.11`).
+- **`lint`**: `scripts/dev/check.sh lint` — ruff (rules in `pyproject.toml`), `bash -n`, and shellcheck over every `.sh` file.
+- **`types`**: `scripts/dev/check.sh types` — mypy over `step/multirepo-implement` and `scripts/python`.
 - **`check-version`**:
   - On `develop`: requires `extension.yml` version to match `X.Y.Z-beta` and its base version to be strictly greater than the latest stable `v*` tag.
   - On `main`: requires a stable semver version `X.Y.Z`.
@@ -98,15 +101,10 @@ Users select a release with `install.sh --release`:
 
 ## Running Tests & Lint Locally
 
-Requires Python `>=3.11`:
+Requires [uv](https://docs.astral.sh/uv/); see README → Development:
 
 ```sh
-pip install pytest pyyaml "specify-cli>=1.1.0"
-python -m pytest tests/ -v
+scripts/dev/check.sh
 ```
 
-Shell syntax check:
-
-```sh
-bash -n install.sh governance-note.sh make-release.sh scripts/bash/check-prerequisites.sh
-```
+Tool versions live in `pyproject.toml` (`[dependency-groups] dev`); after changing one, run `uv lock` and commit `uv.lock`.

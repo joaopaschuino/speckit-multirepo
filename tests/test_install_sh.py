@@ -8,8 +8,8 @@ Upgrading), so both the clean and the already-installed flows are behavioral
 contracts: re-running must replace existing components without failing and
 without duplicating the member's AGENTS.md governance section.
 
-Skipped when no `specify` executable (>= 1.1.0) is available — run from the
-spec-kit checkout's virtualenv as documented in the README.
+Skipped when no `specify` executable (>= 1.1.0) is available — run through
+`scripts/dev/check.sh test`, which provides it.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ SPECIFY_BIN = locate_specify()
 
 pytestmark = pytest.mark.skipif(
     SPECIFY_BIN is None,
-    reason="specify executable not found (run from the spec-kit checkout venv)",
+    reason="specify executable not found (run through scripts/dev/check.sh test)",
 )
 
 
@@ -51,6 +51,7 @@ def run_specify(project: Path, *args: str) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         text=True,
         timeout=120,
+        check=False,
     )
 
 
@@ -60,6 +61,7 @@ def run_install(role: str, project: Path) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         text=True,
         timeout=300,
+        check=False,
     )
 
 
@@ -93,7 +95,10 @@ def test_fresh_install_then_upgrade(tmp_path):
     # (.extensionignore): no tests/, step/, workflow/, docs/ or tooling.
     ext_dir = member / ".specify" / "extensions" / "multirepo"
     assert (ext_dir / "commands").is_dir() and (ext_dir / "scripts").is_dir()
-    for excluded in ("tests", "step", "workflow", "docs", "install.sh", ".git"):
+    for excluded in (
+        "tests", "step", "workflow", "docs", "install.sh", ".git",
+        "pyproject.toml", "uv.lock", "scripts/dev", ".venv", ".mypy-shim", ".ruff_cache", ".mypy_cache",
+    ):
         assert not (ext_dir / excluded).exists(), f"{excluded} installed"
     # The central repo gets the step + workflows via `workflow (step) add`,
     # independent of the extension package contents.
@@ -117,6 +122,7 @@ def test_unknown_option_fails(tmp_path):
         ["bash", str(SCRIPT), "central", str(tmp_path), "--bogus"],
         capture_output=True,
         text=True,
+        check=False,
     )
     assert result.returncode != 0
     assert "unknown option" in result.stderr
@@ -138,6 +144,7 @@ def test_fails_when_extension_add_installs_nothing(tmp_path):
         text=True,
         timeout=300,
         env={**os.environ, "SPECIFY_BIN": str(fake)},
+        check=False,
     )
     assert result.returncode != 0
     assert "the extension was not installed" in result.stderr
@@ -148,7 +155,7 @@ def install_v080(tmp_path: Path, role: str, project: Path) -> None:
     old_src = tmp_path / "v0.8.0"
     if not old_src.is_dir():
         tag = subprocess.run(
-            ["git", "-C", str(PACKAGE_ROOT), "archive", "v0.8.0"], capture_output=True
+            ["git", "-C", str(PACKAGE_ROOT), "archive", "v0.8.0"], capture_output=True, check=False
         )
         if tag.returncode != 0:
             pytest.skip("v0.8.0 tag not available in this checkout")
@@ -160,6 +167,7 @@ def install_v080(tmp_path: Path, role: str, project: Path) -> None:
         text=True,
         timeout=300,
         env={**os.environ, "SPECIFY_BIN": SPECIFY_BIN},
+        check=False,
     )
     assert result.returncode == 0, result.stderr
     legacy = project / ".specify" / "extensions" / "multi-repo"
@@ -236,6 +244,7 @@ def test_failed_upgrade_keeps_legacy_settings(tmp_path):
         text=True,
         timeout=300,
         env={**os.environ, "SPECIFY_BIN": str(fake)},
+        check=False,
     )
     assert result.returncode != 0
     backup = member / ".specify" / "multirepo-migration" / "multi-repo-config.yml"
@@ -277,6 +286,7 @@ def test_declined_workflow_upgrade_keeps_legacy_workflows(tmp_path):
         text=True,
         timeout=300,
         env={**os.environ, "SPECIFY_BIN": str(fake)},
+        check=False,
     )
     assert result.returncode != 0
     assert "not installed: multirepo multirepo-check multirepo-bootstrap" in result.stderr
@@ -314,5 +324,8 @@ def test_extensionignore_keeps_runtime_files():
         "workflow/multirepo/workflow.yml",
         "install.sh",
         "docs/tutorial.md",
+        "pyproject.toml",
+        "uv.lock",
+        "scripts/dev",
     ):
         assert matches(dropped), f".extensionignore keeps {dropped}"

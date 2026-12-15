@@ -1055,7 +1055,7 @@ def test_sequential_dispatch_timeout(workspace_setup, step_module, monkeypatch, 
     def hang_like_a_streamed_agent(root, _args, kwargs):
         assert kwargs["stream"] is True
         # Streamed dispatches call subprocess.run without a timeout.
-        completed = subprocess.run(["sh", "-c", "sleep 30"], cwd=root)
+        completed = subprocess.run(["sh", "-c", "sleep 30"], cwd=root, check=False)
         return {"exit_code": completed.returncode, "stdout": "", "stderr": ""}
 
     patch_scripted(monkeypatch, dispatch_calls, {S3: hang_like_a_streamed_agent})
@@ -1282,7 +1282,7 @@ def test_sequential_timeout_kills_agent_descendants(
     def agent_with_background_child(root, _args, _kwargs):
         # The agent spawns a child that writes after the deadline, then hangs.
         completed = subprocess.run(
-            ["sh", "-c", "(sleep 2; : > late-write) & sleep 30"], cwd=root
+            ["sh", "-c", "(sleep 2; : > late-write) & sleep 30"], cwd=root, check=False
         )
         return {"exit_code": completed.returncode, "stdout": "", "stderr": ""}
 

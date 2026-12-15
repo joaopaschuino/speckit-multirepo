@@ -363,6 +363,7 @@ def _process_table() -> list[tuple[int, int]]:
             capture_output=True,
             text=True,
             timeout=10,
+            check=False,
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return table
@@ -462,25 +463,25 @@ def update_orchestration_status(tasks_md: Path, member_id: str, status: str) -> 
         except (OSError, UnicodeError):
             return False
         lines = text.splitlines(keepends=True)
-        member_col = status_col = None
+        columns: tuple[int, int] | None = None
         in_table = False
         changed = False
         for index, line in enumerate(lines):
             stripped = line.strip()
             if not stripped.startswith("|"):
-                member_col = status_col = None
+                columns = None
                 in_table = False
                 continue
             cells = _split_row(stripped)
-            if member_col is None:
+            if columns is None:
                 lowered = [cell.strip().lower() for cell in cells]
                 if "member" in lowered and "status" in lowered:
-                    member_col = lowered.index("member")
-                    status_col = lowered.index("status")
+                    columns = (lowered.index("member"), lowered.index("status"))
                 continue
             if not in_table:
                 in_table = True  # separator row
                 continue
+            member_col, status_col = columns
             if len(cells) <= max(member_col, status_col):
                 continue
             if cells[member_col].strip().strip("`").strip() != member_id:

@@ -858,17 +858,15 @@ an upstream RFC.
 
 ## Development
 
-The test suite needs the `specify_cli` package importable — run it from a
-[Spec Kit checkout](https://github.com/github/spec-kit) with this repository
-cloned inside it, or from any virtualenv that has `specify-cli` installed:
+Requires [uv](https://docs.astral.sh/uv/). `scripts/dev/check.sh` is the single
+entry point, shared with CI; it syncs `.venv` from `uv.lock` (pinned
+`specify-cli`, pytest, ruff, mypy, shellcheck) on first use:
 
 ```sh
-# from a spec-kit checkout with this repo at ./multirepo (or adjust the path)
-uv sync --extra test
-.venv/bin/pytest multirepo/tests
-
-# from this repository, using that venv
-/path/to/spec-kit/.venv/bin/pytest tests
+scripts/dev/check.sh                    # lint, types, then the whole test suite
+scripts/dev/check.sh lint               # ruff + bash -n + shellcheck
+scripts/dev/check.sh types              # mypy
+scripts/dev/check.sh test tests/test_workspace.py -k waves   # any pytest arguments
 ```
 
 `tests/test_workspace.py` covers the manifest parser/validator and wave

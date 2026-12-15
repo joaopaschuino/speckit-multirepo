@@ -7,11 +7,18 @@ tests/
 .git/
 .github/
 .gitignore
+pyproject.toml
+uv.lock
+scripts/dev/
+.venv/
 
 # Python / tool caches
 __pycache__/
 *.pyc
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.mypy-shim/
 
 # Install / release tooling (used from the source tree, never at runtime)
 install.sh

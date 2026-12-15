@@ -94,10 +94,11 @@ import os
 import re
 import subprocess
 import threading
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 from specify_cli.workflows.base import StepBase, StepContext, StepResult, StepStatus
 from specify_cli.workflows.expressions import evaluate_expression
@@ -418,7 +419,7 @@ class MultiRepoImplementStep(StepBase):
         ]
 
         # 5. Dry run: report readiness and waves, dispatch nothing.
-        if settings["dry_run"]:
+        if settings["dry_run"] or feature_dir is None:
             ready_ids = [
                 member.id
                 for member in participants
@@ -585,17 +586,19 @@ class MultiRepoImplementStep(StepBase):
             return bool(resolved)
 
         def resolve_int(value: Any, default: int) -> int:
-            resolved = resolve(value) if value is not None else None
+            if value is None:
+                return default
             try:
-                coerced = int(resolved)  # type: ignore[arg-type]
+                coerced = int(resolve(value))
             except (TypeError, ValueError):
                 return default
             return coerced if coerced > 0 else default
 
         def resolve_non_negative(value: Any) -> int:
-            resolved = resolve(value) if value is not None else None
+            if value is None:
+                return 0
             try:
-                coerced = int(resolved)  # type: ignore[arg-type]
+                coerced = int(resolve(value))
             except (TypeError, ValueError):
                 return 0
             return max(coerced, 0)
@@ -1146,11 +1149,11 @@ def streaming_watchdog(timeout: float | None) -> Iterator[None]:
             return run_with_watchdog(*popenargs, timeout=timeout, **kwargs)
         return original(*popenargs, **kwargs)
 
-    subprocess.run = guarded_run  # type: ignore[assignment]
+    subprocess.run = guarded_run
     try:
         yield
     finally:
-        subprocess.run = original  # type: ignore[assignment]
+        subprocess.run = original
 
 
 def run_with_watchdog(
