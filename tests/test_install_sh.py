@@ -97,7 +97,7 @@ def test_fresh_install_then_upgrade(tmp_path):
     assert (ext_dir / "commands").is_dir() and (ext_dir / "scripts").is_dir()
     for excluded in (
         "tests", "step", "workflow", "docs", "install.sh", ".git",
-        "pyproject.toml", "uv.lock", "scripts/dev", ".venv", ".ruff_cache", ".mypy_cache",
+        "pyproject.toml", "uv.lock", "scripts/dev", ".venv", ".ruff_cache", ".mypy_cache", ".hypothesis",
     ):
         assert not (ext_dir / excluded).exists(), f"{excluded} installed"
     # The central repo gets the step + workflows via `workflow (step) add`,

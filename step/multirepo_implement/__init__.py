@@ -91,7 +91,6 @@ once before any dispatch and restored in a ``finally`` block.
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 import threading
 from collections.abc import Iterator
@@ -114,21 +113,17 @@ from .workspace import (
 )
 from .bootstrap import BootstrapError, bootstrap_workspace, origin_url
 from .settings import SETTINGS, SettingError, is_expression
+from .tasks import all_tasks_done, has_task_checkboxes, is_marked_ready, open_task_ids
 from .validation import UnsafeArgumentError, validate_command_name, validate_model_name
 from .verification import (
     VERIFICATION_DIR,
-    has_task_checkboxes,
-    is_marked_ready,
     kill_process_tree,
     parse_verification,
     run_verification,
-    task_lines,
     update_orchestration_status,
     write_feedback,
     write_report,
 )
-
-_CHECKBOX_RE = re.compile(r"^\s*[-*]\s+\[(?P<mark>[ xX])\]", re.MULTILINE)
 
 #: Workspace-layer constitution, relative to the central project root.
 WORKSPACE_CONSTITUTION_RELPATH = Path(".specify") / "memory" / "constitution.md"
@@ -967,11 +962,7 @@ class MultiRepoImplementStep(StepBase):
             text = tasks_path.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
             return []
-        return [
-            line.strip()[len("- [ ]"):].strip().split(" ", 1)[0]
-            for line in task_lines(text)
-            if re.match(r"^\s*[-*]\s+\[ \]", line)
-        ]
+        return open_task_ids(text)
 
     @staticmethod
     def _tasks_completed(tasks_path: Path) -> bool:
@@ -980,8 +971,7 @@ class MultiRepoImplementStep(StepBase):
             text = tasks_path.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
             return False
-        marks = [m.group("mark") for m in map(_CHECKBOX_RE.match, task_lines(text)) if m]
-        return bool(marks) and all(mark != " " for mark in marks)
+        return all_tasks_done(text)
 
     @staticmethod
     def _apply_feature_env(feature_dir: Path, persist_feature: bool) -> dict[str, str | None]:

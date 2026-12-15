@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `verify_retries=-1` as `0`. Every setting now goes through one strict parser
   (`step/multirepo_implement/settings.py`), and an unparseable value fails the
   step before any dispatch, naming the setting, the value and its expression.
+- An open task written with extra spacing after the bullet (`-  [ ] T002`)
+  was reported as `]` in the `incomplete` error and the retry feedback. Task
+  files are now read through a single grammar
+  (`step/multirepo_implement/tasks.py`), covered by property-based tests.
 
 ### Changed
 

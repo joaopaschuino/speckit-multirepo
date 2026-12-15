@@ -31,8 +31,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import yaml
 
+from .tasks import strip_examples
 from .validation import UnsafeArgumentError, validate_shell_argv
 
 #: Verification artifacts live here, relative to the feature directory.
@@ -44,14 +44,10 @@ RESULT_LOG_TAIL = 2000
 
 _SECTION_RE = re.compile(r"^##\s+Verification\s*$", re.IGNORECASE | re.MULTILINE)
 _NEXT_HEADING_RE = re.compile(r"^#{1,2}\s", re.MULTILINE)
-_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
-_FENCE_OPEN_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>[^\n]*)")
 _COMMAND_LINE_RE = re.compile(
     r"^\s*[-*]\s+(?:(?P<name>[^`:\n]+?):\s*)?(?P<tick>`+)(?P<command>.+?)(?P=tick)(?P<rest>.*)$"
 )
 _EXPECTED_EXIT_RE = re.compile(r"\bexit(?:\s+code)?\s*[:=]?\s*(?P<code>\d+)", re.IGNORECASE)
-_CHECKBOX_RE = re.compile(r"^\s*[-*]\s+\[(?P<mark>[ xX])\]", re.MULTILINE)
-_FRONT_MATTER_RE = re.compile(r"\A---[ \t]*\r?\n(?P<body>.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 
 #: Serializes read-modify-write of the orchestration page across the
 #: threads of a parallel wave.
@@ -81,7 +77,7 @@ def parse_verification(text: str) -> list[VerificationCommand] | None:
     following = _NEXT_HEADING_RE.search(body)
     if following is not None:
         body = body[: following.start()]
-    body = _strip_fences(_COMMENT_RE.sub("", body))
+    body = strip_examples(body)
 
     commands: list[VerificationCommand] = []
     for line in body.splitlines():
@@ -101,85 +97,6 @@ def parse_verification(text: str) -> list[VerificationCommand] | None:
             )
         )
     return commands
-
-
-def _fence_opener(line: str) -> re.Match[str] | None:
-    """Match a fence opener, or None for a line that merely looks like one.
-
-    CommonMark: fences are indented at most 3 spaces, and the info string of
-    a backtick fence may not contain a backtick — so a paragraph starting
-    with an inline ```code``` span does not open a block.
-    """
-    match = _FENCE_OPEN_RE.match(line)
-    if match is None:
-        return None
-    if match.group("fence")[0] == "`" and "`" in match.group("info"):
-        return None
-    return match
-
-
-def _strip_fences(text: str) -> str:
-    """Drop fenced code blocks (CommonMark-style) from *text*.
-
-    A block opens with 3+ backticks or tildes and closes only on a line made
-    of the same character, at least as long as the opener — so a ````
-    block can contain ``` fences. An unclosed block is kept as text: hiding
-    the rest of the file could hide real tasks.
-    """
-    out: list[str] = []
-    pending: list[str] = []
-    fence: str | None = None
-    for line in text.splitlines(keepends=True):
-        match = _FENCE_OPEN_RE.match(line)
-        if fence is None:
-            opener = _fence_opener(line)
-            if opener:
-                fence = opener.group("fence")
-                pending = [line]
-            else:
-                out.append(line)
-            continue
-        pending.append(line)
-        if (
-            match
-            and line.strip() == match.group("fence")
-            and match.group("fence")[0] == fence[0]
-            and len(match.group("fence")) >= len(fence)
-        ):
-            fence = None
-            pending = []
-    out.extend(pending)
-    return "".join(out)
-
-
-def task_lines(text: str) -> list[str]:
-    """Lines of a task file outside HTML comments and fenced code blocks.
-
-    Checkboxes inside those are examples, not tasks.
-    """
-    return _strip_fences(_COMMENT_RE.sub("", text)).splitlines()
-
-
-def has_task_checkboxes(text: str) -> bool:
-    """True when the task file lists at least one ``- [ ]``/``- [x]`` task."""
-    return any(_CHECKBOX_RE.match(line) for line in task_lines(text))
-
-
-def is_marked_ready(text: str) -> bool:
-    """False when the task file's YAML front matter sets ``ready: false``."""
-    match = _FRONT_MATTER_RE.match(text)
-    if match is None:
-        return True
-    try:
-        data = yaml.safe_load(match.group("body"))
-    except yaml.YAMLError:
-        return True
-    if not isinstance(data, dict):
-        return True
-    ready = data.get("ready", True)
-    if isinstance(ready, str):
-        return ready.strip().lower() not in ("false", "no", "0")
-    return ready is not False
 
 
 def run_verification(
