@@ -367,6 +367,13 @@ of its own git repository, never for mono-repo subdirectories — and
   missing: error                    # error | skip for locally-absent members
 ```
 
+Settings are parsed strictly, both as literal values and as `{{ … }}`
+expressions (workflow inputs arrive as strings): booleans accept `true`/`false`,
+`yes`/`no`, `1`/`0`; integers accept digits only; `repos` accepts a list or a
+comma-separated string. An unset or blank value takes the default; any other
+value that does not parse fails the step before anything is dispatched — a
+typo such as `-i dry_run=ture` never turns into a real run.
+
 Output (usable in later steps / gates via `{{ steps.implement.output.* }}`):
 `feature`, `waves` (list of member-id lists), `results` (per-member
 `repo`, `wave`, `status` completed|failed|skipped|missing|not-ready,

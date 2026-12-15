@@ -788,10 +788,10 @@ def test_validate_reports_config_errors(step_module):
             "id": "i",
             "type": "multirepo-implement",
             "bogus": True,
-            "repos": "lambda",
+            "repos": 5,
             "max_concurrency": True,
             "dispatch_timeout": 0,
-            "skip_completed": "yes",
+            "skip_completed": "maybe",
         }
     )
     assert any("unknown fields" in e for e in errors)
@@ -1456,3 +1456,118 @@ def test_open_tasks_closed_on_retry_are_verified(
     assert "| s3 | tasks/s3.md | — | verified |" in (feature / "tasks.md").read_text(
         encoding="utf-8"
     )
+
+
+# -- strict settings: an unparseable value fails the step, never a silent default
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("dry_run", "ture", "'dry_run' must be true or false, got 'ture'"),
+        ("bootstrap", "y", "'bootstrap' must be true or false, got 'y'"),
+        ("stop_on_failure", "nope", "'stop_on_failure' must be true or false, got 'nope'"),
+        ("missing", "skpi", "'missing' must be 'error' or 'skip', got 'skpi'"),
+        ("dispatch_timeout", "abc", "'dispatch_timeout' must be a positive integer, got 'abc'"),
+        ("dispatch_timeout", "0", "'dispatch_timeout' must be a positive integer, got '0'"),
+        ("max_concurrency", "-2", "'max_concurrency' must be a positive integer, got '-2'"),
+        ("verify_retries", "-1", "'verify_retries' must be a non-negative integer, got '-1'"),
+        ("repos", 5, "'repos' must be a list of member ids, got 5"),
+    ],
+)
+def test_unparseable_expression_setting_fails_before_any_dispatch(
+    workspace_setup, step_module, monkeypatch, dispatch_calls, field, value, message
+):
+    central, _members, feature = workspace_setup
+    patch_integration(monkeypatch, dispatch_calls)
+
+    result = step_module.MultiRepoImplementStep().execute(
+        {"id": "implement", "type": "multirepo-implement", "feature": str(feature), field: "{{ inputs.value }}"},
+        make_context(step_module, central, inputs={"value": value}),
+    )
+
+    assert result.status == step_module.StepStatus.FAILED
+    assert message in (result.error or "")
+    assert "{{ inputs.value }}" in (result.error or "")
+    assert dispatch_calls == []
+
+
+def test_unparseable_settings_are_all_reported(workspace_setup, step_module, monkeypatch, dispatch_calls):
+    central, _members, feature = workspace_setup
+    patch_integration(monkeypatch, dispatch_calls)
+
+    result = step_module.MultiRepoImplementStep().execute(
+        {
+            "id": "implement",
+            "type": "multirepo-implement",
+            "feature": str(feature),
+            "dry_run": "{{ inputs.dry_run }}",
+            "missing": "{{ inputs.missing }}",
+        },
+        make_context(step_module, central, inputs={"dry_run": "ture", "missing": "skpi"}),
+    )
+
+    assert "'dry_run'" in (result.error or "") and "'missing'" in (result.error or "")
+    assert dispatch_calls == []
+
+
+@pytest.mark.parametrize("inputs", [{}, {"value": ""}, {"value": "  "}])
+def test_unset_or_blank_expression_settings_use_defaults(step_module, inputs):
+    fields = (
+        "feature", "repos", "command", "model", "max_concurrency", "dispatch_timeout", "verify_retries",
+        "skip_completed", "persist_feature", "stop_on_failure", "dry_run", "bootstrap", "missing",
+    )
+    settings = step_module.MultiRepoImplementStep._resolve_settings(
+        {field: "{{ inputs.value }}" for field in fields},
+        step_module.StepContext(inputs=inputs),
+    )
+    assert settings == {
+        "feature": None,
+        "repos": None,
+        "command": step_module.settings.DEFAULT_COMMAND,
+        "model": None,
+        "max_concurrency": 1,
+        "dispatch_timeout": 3600,
+        "verify_retries": 0,
+        "skip_completed": True,
+        "persist_feature": False,
+        "stop_on_failure": True,
+        "dry_run": False,
+        "bootstrap": False,
+        "missing": "error",
+    }
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "expected"),
+    [
+        ("dry_run", "true", True),
+        ("dry_run", " TRUE ", True),
+        ("dry_run", "yes", True),
+        ("dry_run", "1", True),
+        ("dry_run", "false", False),
+        ("dry_run", "no", False),
+        ("dry_run", "0", False),
+        ("dry_run", True, True),
+        ("missing", " Skip ", "skip"),
+        ("dispatch_timeout", " 90 ", 90),
+        ("dispatch_timeout", 90, 90),
+        ("verify_retries", "0", 0),
+        ("repos", "s3, lambda", ["s3", "lambda"]),
+        ("repos", ["s3", " lambda "], ["s3", "lambda"]),
+    ],
+)
+def test_expression_settings_accept_documented_spellings(step_module, field, value, expected):
+    settings = step_module.MultiRepoImplementStep._resolve_settings(
+        {field: "{{ inputs.value }}"}, step_module.StepContext(inputs={"value": value})
+    )
+    assert settings[field] == expected
+
+
+def test_validate_rejects_unparseable_literal_settings(step_module):
+    errors = step_module.MultiRepoImplementStep().validate(
+        {"id": "i", "type": "multirepo-implement", "dry_run": "ture", "dispatch_timeout": "soon", "missing": "Skip"}
+    )
+    assert any("'dry_run' must be true or false, got 'ture'" in e for e in errors)
+    assert any("'dispatch_timeout' must be a positive integer, got 'soon'" in e for e in errors)
+    assert not any("'missing'" in e for e in errors)

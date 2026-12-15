@@ -234,6 +234,32 @@ def test_multirepo_check_reports_without_dispatch(central):
     assert members["lambda"]["status"] == "ready"
 
 
+def test_mistyped_dry_run_input_fails_without_dispatch(central):
+    """A typo in a workflow input never falls back to a real dispatch."""
+    root, feature, _lambda_repo = central
+    install_components()
+
+    result = invoke_specify(
+        [
+            "workflow", "run", "multirepo",
+            "-i", "confirm=approve",
+            "-i", "review=approve",
+            "-i", "dry_run=ture",
+            "-i", f"feature={feature.relative_to(root).as_posix()}",
+        ]
+    )
+    # No agent was executed.
+    agent_log = Path(os.environ["FAKE_AGENT_LOG"])
+    assert not agent_log.exists(), agent_log.read_text(encoding="utf-8")
+    assert result.exit_code != 0, result.output
+
+    state = read_run_state(root)
+    implement = state["step_results"]["implement"]
+    assert implement["status"] == "failed"
+    assert "'dry_run' must be true or false, got 'ture'" in implement["error"]
+    assert "{{ inputs.dry_run }}" in implement["error"]
+
+
 def test_missing_skip_dispatches_ready_members(central):
     """missing=skip through the real workflow: uncloned member recorded, rest dispatched."""
     root, feature, lambda_repo = central

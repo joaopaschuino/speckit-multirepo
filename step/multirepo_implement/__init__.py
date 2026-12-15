@@ -113,6 +113,7 @@ from .workspace import (
     workspace_waves,
 )
 from .bootstrap import BootstrapError, bootstrap_workspace, origin_url
+from .settings import SETTINGS, SettingError, is_expression
 from .validation import UnsafeArgumentError, validate_command_name, validate_model_name
 from .verification import (
     VERIFICATION_DIR,
@@ -126,8 +127,6 @@ from .verification import (
     write_feedback,
     write_report,
 )
-
-DEFAULT_COMMAND = "speckit.multirepo.implement"
 
 _CHECKBOX_RE = re.compile(r"^\s*[-*]\s+\[(?P<mark>[ xX])\]", re.MULTILINE)
 
@@ -155,23 +154,7 @@ _LAYER_LABELS = {
 
 _ABSENT_LAYER = "_Not present — nothing defined at this layer._"
 
-_KNOWN_CONFIG_KEYS = {
-    "id",
-    "type",
-    "feature",
-    "repos",
-    "command",
-    "max_concurrency",
-    "dispatch_timeout",
-    "skip_completed",
-    "persist_feature",
-    "stop_on_failure",
-    "dry_run",
-    "bootstrap",
-    "missing",
-    "model",
-    "verify_retries",
-}
+_KNOWN_CONFIG_KEYS = {"id", "type", *SETTINGS}
 
 #: Statuses that mean "this teammate's machine lacks the member locally".
 _LOCALLY_MISSING_STATUSES = ("not-cloned", "not-initialized")
@@ -203,93 +186,36 @@ class MultiRepoImplementStep(StepBase):
                 f"{sorted(unknown)}. Allowed: {sorted(_KNOWN_CONFIG_KEYS - {'id', 'type'})}."
             )
 
-        errors.extend(self._validate_string(config, "feature"))
-        errors.extend(self._validate_string(config, "command"))
-        errors.extend(self._validate_string(config, "model"))
+        for field, parse in SETTINGS.items():
+            value = config.get(field)
+            if is_expression(value):
+                continue
+            try:
+                parse(value)
+            except SettingError as exc:
+                errors.append(f"Multi-repo-implement step {step_id}: '{field}' {exc}.")
+
         for field, validator in (("command", validate_command_name), ("model", validate_model_name)):
             value = config.get(field)
-            if isinstance(value, str) and value.strip() and "{{" not in value:
+            if isinstance(value, str) and value.strip() and not is_expression(value):
                 try:
                     validator(value.strip())
                 except UnsafeArgumentError as exc:
                     errors.append(f"Multi-repo-implement step {step_id}: {exc}.")
 
-        repos = config.get("repos")
-        if repos is not None and (
-            not isinstance(repos, list)
-            or not all(isinstance(item, str) and item.strip() for item in repos)
-        ):
-            errors.append(
-                f"Multi-repo-implement step {step_id}: 'repos' must be a list "
-                "of member ids."
-            )
-
-        for field in ("max_concurrency", "dispatch_timeout"):
-            value = config.get(field)
-            if value is None or (isinstance(value, str) and "{{" in value):
-                continue
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, (int, float))
-                or value <= 0
-            ):
-                errors.append(
-                    f"Multi-repo-implement step {step_id}: '{field}' must be "
-                    f"a positive number, got {value!r}."
-                )
-
-        for field in ("skip_completed", "persist_feature", "stop_on_failure"):
-            value = config.get(field)
-            if value is not None and not isinstance(value, bool):
-                errors.append(
-                    f"Multi-repo-implement step {step_id}: '{field}' must be "
-                    f"true or false, got {value!r}."
-                )
-
-        retries = config.get("verify_retries")
-        if retries is not None and not (
-            (isinstance(retries, str) and "{{" in retries)
-            or (isinstance(retries, int) and not isinstance(retries, bool) and retries >= 0)
-        ):
-            errors.append(
-                f"Multi-repo-implement step {step_id}: 'verify_retries' must be "
-                f"a non-negative integer, got {retries!r}."
-            )
-
-        missing_value = config.get("missing")
-        if missing_value is not None and (
-            not isinstance(missing_value, str)
-            or ("{{" not in missing_value and missing_value not in ("error", "skip"))
-        ):
-            errors.append(
-                f"Multi-repo-implement step {step_id}: 'missing' must be "
-                f"'error' or 'skip', got {missing_value!r}."
-            )
-
-        for field in ("dry_run", "bootstrap"):
-            value = config.get(field)
-            if value is not None and not isinstance(value, (bool, str)):
-                errors.append(
-                    f"Multi-repo-implement step {step_id}: '{field}' must be "
-                    f"true or false, got {value!r}."
-                )
-
         return errors
-
-    @staticmethod
-    def _validate_string(config: dict[str, Any], field: str) -> list[str]:
-        value = config.get(field)
-        if value is not None and not isinstance(value, str):
-            return [
-                f"Multi-repo-implement step {repr(config.get('id', '?'))}: "
-                f"'{field}' must be a string, got {type(value).__name__}."
-            ]
-        return []
 
     # -- execution ----------------------------------------------------------
 
     def execute(self, config: dict[str, Any], context: StepContext) -> StepResult:
-        settings = self._resolve_settings(config, context)
+        try:
+            settings = self._resolve_settings(config, context)
+        except SettingError as exc:
+            return StepResult(
+                status=StepStatus.FAILED,
+                output={},
+                error=f"Multi-repo-implement step {config.get('id', '?')!r}: {exc}.",
+            )
 
         output: dict[str, Any] = {"command": settings["command"]}
 
@@ -572,64 +498,20 @@ class MultiRepoImplementStep(StepBase):
 
     @staticmethod
     def _resolve_settings(config: dict[str, Any], context: StepContext) -> dict[str, Any]:
-        def resolve(value: Any) -> Any:
-            if isinstance(value, str) and "{{" in value:
-                return evaluate_expression(value, context)
-            return value
-
-        def resolve_bool(value: Any, default: bool) -> bool:
-            resolved = resolve(value) if value is not None else None
-            if isinstance(resolved, str):
-                return resolved.strip().lower() in ("true", "1", "yes")
-            if resolved is None:
-                return default
-            return bool(resolved)
-
-        def resolve_int(value: Any, default: int) -> int:
-            if value is None:
-                return default
+        """Evaluate expressions and parse every setting; raise on any bad value."""
+        settings: dict[str, Any] = {}
+        errors: list[str] = []
+        for field, parse in SETTINGS.items():
+            raw = config.get(field)
+            value = evaluate_expression(raw, context) if is_expression(raw) else raw
             try:
-                coerced = int(resolve(value))
-            except (TypeError, ValueError):
-                return default
-            return coerced if coerced > 0 else default
-
-        def resolve_non_negative(value: Any) -> int:
-            if value is None:
-                return 0
-            try:
-                coerced = int(resolve(value))
-            except (TypeError, ValueError):
-                return 0
-            return max(coerced, 0)
-
-        repos = resolve(config.get("repos"))
-        if isinstance(repos, str) and repos.strip():
-            # Tolerate a comma-separated expression result.
-            repos = [item.strip() for item in repos.split(",") if item.strip()]
-        if not isinstance(repos, list):
-            repos = None
-
-        missing_raw = resolve(config.get("missing"))
-        missing = str(missing_raw).strip().lower() if missing_raw is not None else ""
-        if missing not in ("error", "skip"):
-            missing = "error"
-
-        return {
-            "feature": str(resolve(config.get("feature")) or "").strip() or None,
-            "repos": repos,
-            "command": str(resolve(config.get("command")) or "").strip() or DEFAULT_COMMAND,
-            "model": str(resolve(config.get("model")) or "").strip() or None,
-            "max_concurrency": resolve_int(config.get("max_concurrency"), 1),
-            "dispatch_timeout": resolve_int(config.get("dispatch_timeout"), 3600),
-            "verify_retries": resolve_non_negative(config.get("verify_retries")),
-            "skip_completed": resolve_bool(config.get("skip_completed"), True),
-            "persist_feature": resolve_bool(config.get("persist_feature"), False),
-            "stop_on_failure": resolve_bool(config.get("stop_on_failure"), True),
-            "dry_run": resolve_bool(config.get("dry_run"), False),
-            "bootstrap": resolve_bool(config.get("bootstrap"), False),
-            "missing": missing,
-        }
+                settings[field] = parse(value)
+            except SettingError as exc:
+                source = f" (from {raw!r})" if is_expression(raw) else ""
+                errors.append(f"'{field}' {exc}{source}")
+        if errors:
+            raise SettingError("; ".join(errors))
+        return settings
 
     @staticmethod
     def _read_tasks(tasks_path: Path) -> str:

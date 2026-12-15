@@ -7,8 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A step setting whose `{{ … }}` expression resolved to an unrecognized value
+  silently fell back to its default: `-i dry_run=ture` dispatched every member
+  for real, `missing=skpi` ran as `error`, `dispatch_timeout=abc` as `3600`,
+  `verify_retries=-1` as `0`. Every setting now goes through one strict parser
+  (`step/multirepo_implement/settings.py`), and an unparseable value fails the
+  step before any dispatch, naming the setting, the value and its expression.
+
 ### Changed
 
+- Static validation uses the same parsers: literal strings are checked too
+  (`dry_run: "ture"` is now rejected up front), and `max_concurrency`,
+  `dispatch_timeout` and `verify_retries` must be integers (`1.5` is rejected
+  instead of being truncated).
 - The step's source directory is now `step/multirepo_implement` (a valid
   Python package name, so linters and type checkers can analyze it). The step
   type, its installed directory (`.specify/workflows/steps/multirepo-implement`)
