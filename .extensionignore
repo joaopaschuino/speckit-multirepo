@@ -1,0 +1,33 @@
+# Kept out of the installed extension (.specify/extensions/multirepo/).
+
+# Test suite
+tests/
+
+# VCS / CI / repo tooling
+.git/
+.github/
+.gitignore
+
+# Python / tool caches
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Install / release tooling (used from the source tree, never at runtime)
+install.sh
+make-release.sh
+governance-note.sh
+
+# Release artifact staging
+dist/
+
+# Development docs (README.md stays installed; speckit.multirepo.help reads
+# docs/tutorial.md "when present" only)
+docs/
+CHANGELOG.md
+
+# Runtime assets that reach consumers through dedicated installs, not the
+# extension copy: `specify workflow add` (workflow/) and
+# `specify workflow step add` (step/); they land in .specify/workflows/.
+step/
+workflow/

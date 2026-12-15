@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
@@ -54,6 +55,33 @@ def test_python_check_prerequisites_propagates_core_exit_code(tmp_path):
     out = subprocess.run([sys.executable, str(script), "--json"], cwd=root, capture_output=True, text=True)
     assert out.returncode == 3
     assert out.stdout.strip() == "--json"
+
+
+def test_python_check_prerequisites_runs_core_in_process(tmp_path, monkeypatch, capsys):
+    root = installed_layout(tmp_path)
+    core = root / ".specify" / "scripts" / "python"
+    core.mkdir(parents=True)
+    (core / "helper.py").write_text("VALUE = 'sibling-import-ok'\n", encoding="utf-8")
+    (core / "check_prerequisites.py").write_text(
+        "import sys\nfrom helper import VALUE\nprint(VALUE, *sys.argv[1:])\n", encoding="utf-8"
+    )
+    script = root / ".specify" / "extensions" / "multirepo" / "scripts" / "python" / "check_prerequisites.py"
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("shim must not spawn a subprocess"))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("shim must not spawn a subprocess"))
+    monkeypatch.setattr(sys, "argv", [str(script), "--json", "--require-tasks"])
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    import runpy
+
+    runpy.run_path(str(script), run_name="__main__")
+    assert capsys.readouterr().out.strip() == "sibling-import-ok --json --require-tasks"
+
+
+def test_python_check_prerequisites_reports_missing_core(tmp_path):
+    root = installed_layout(tmp_path)
+    script = root / ".specify" / "extensions" / "multirepo" / "scripts" / "python" / "check_prerequisites.py"
+    out = subprocess.run([sys.executable, str(script), "--json"], cwd=root, capture_output=True, text=True)
+    assert out.returncode == 1
+    assert "core check_prerequisites.py not found" in out.stderr
 
 
 def test_every_command_script_is_shipped():

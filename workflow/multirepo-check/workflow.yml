@@ -2,7 +2,7 @@ schema_version: "1.0"
 workflow:
   id: "multirepo-check"
   name: "Multi-Repo Workspace Check"
-  version: "1.0.0"
+  version: "1.0.1"
   author: "Joao Victor"
   description: "Read-only workspace report: member readiness, integrations, constitutions, and dispatch waves — dispatches nothing"
 

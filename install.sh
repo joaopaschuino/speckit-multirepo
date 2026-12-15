@@ -17,7 +17,7 @@
 #
 # Sources:
 #   --dev <dir>   local package directory (default: this script's directory)
-#   --release V   GitHub release tag, e.g. v1.0.0 — installs from the
+#   --release V   GitHub release tag, e.g. v1.0.1 — installs from the
 #                 published release artifacts
 #
 # Environment:

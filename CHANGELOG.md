@@ -5,6 +5,45 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-01
+
+### Security
+
+- `scripts/python/check_prerequisites.py` now runs Spec Kit's core script
+  in-process with `runpy.run_path` instead of re-spawning the interpreter via
+  `subprocess.run`, so `sys.argv` no longer reaches a subprocess sink. Arguments
+  and exit codes are unchanged.
+- Input validation before every subprocess call (CWE-78), centralized in
+  `step/multirepo-implement/validation.py`:
+  - bootstrap: a member `url` must be `https://`, `http://`, `ssh://`,
+    `file://`, scp-like `[user@]host:path` or a local path; a leading `-`
+    (git option injection), other schemes and remote helpers (`ext::`) are
+    refused. The resolved member `path` must stay inside the central
+    repository's parent directory. Invalid members fail the bootstrap with
+    `refusing to clone: ...` before git runs;
+  - `git check-ignore` never receives a path starting with `-` or holding `..`;
+  - the step's `command` must be a bare command name and `model` a plain
+    identifier (no paths, whitespace or shell metacharacters), checked at
+    `validate`, after expression resolution and again at dispatch;
+  - verification runs only `[<absolute sh>, "-c", <command>]`; the command
+    must be non-empty, without control characters, and not start with `-`;
+  - the bootstrap dry run applies the same validation, reporting refused
+    members as `failed` instead of `would-clone`.
+- `.extensionignore`: `specify extension add` now installs only the runtime
+  files (`extension.yml`, `commands/`, `scripts/`, `README.md`, `LICENSE`,
+  `config-template.yml`) into `.specify/extensions/multirepo/`. `tests/`,
+  `step/`, `workflow/`, `docs/` and install tooling no longer land in member
+  repositories (the step and workflows still install via
+  `specify workflow (step) add`).
+
+### Upgrade
+
+- Re-run the same `install.sh` command you used originally on the central
+  repository and on each member (`--release v1.0.1`). Manifests and
+  configuration stay valid; a manifest member whose `url` or `path` was
+  accepted before but is now rejected by the new validation fails with a
+  `refusing to clone:` error instead of being cloned.
+
 ## [1.0.0] - 2026-11-23
 
 First stable release. Requires Spec Kit ≥ 1.1.0. Extension id `multirepo`: every

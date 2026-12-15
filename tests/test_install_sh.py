@@ -1,5 +1,8 @@
 """End-to-end tests for install.sh — fresh install and in-place upgrade.
 
+Also checks the package's .extensionignore stays in sync: it must never drop
+runtime files (extension.yml, commands/, scripts/) or install will break.
+
 The script is the documented installation and upgrade path (README →
 Upgrading), so both the clean and the already-installed flows are behavioral
 contracts: re-running must replace existing components without failing and
@@ -85,6 +88,16 @@ def test_fresh_install_then_upgrade(tmp_path):
     assert GOVERNANCE_START in agents
     installed = (member / ".specify" / "extensions.yml").read_text(encoding="utf-8")
     assert "- multirepo" in installed
+
+    # The extension package lands with only its runtime files
+    # (.extensionignore): no tests/, step/, workflow/, docs/ or tooling.
+    ext_dir = member / ".specify" / "extensions" / "multirepo"
+    assert (ext_dir / "commands").is_dir() and (ext_dir / "scripts").is_dir()
+    for excluded in ("tests", "step", "workflow", "docs", "install.sh", ".git"):
+        assert not (ext_dir / excluded).exists(), f"{excluded} installed"
+    # The central repo gets the step + workflows via `workflow (step) add`,
+    # independent of the extension package contents.
+    assert (central / ".specify" / "workflows" / "steps" / "multirepo-implement" / "__init__.py").is_file()
 
     # -- upgrade: re-running replaces components in place -------------------
     result = run_install("central", central)
@@ -271,3 +284,35 @@ def test_declined_workflow_upgrade_keeps_legacy_workflows(tmp_path):
     for old in ("multi-repo", "multi-repo-check", "multi-repo-bootstrap", "steps/multi-repo-implement"):
         assert (workflows / old).exists(), old
     assert (central / ".specify" / "extensions" / "multi-repo").is_dir()
+
+
+def test_extensionignore_keeps_runtime_files():
+    """.extensionignore must not exclude anything the install needs."""
+    # Same parser Spec Kit's installer uses for .extensionignore.
+    from specify_cli.extensions import ExtensionManager
+
+    ignore_fn = ExtensionManager._load_extensionignore(PACKAGE_ROOT)
+    assert ignore_fn is not None
+
+    def matches(relpath: str) -> bool:
+        rel = Path(relpath)
+        parent = PACKAGE_ROOT / rel.parent if str(rel.parent) != "." else PACKAGE_ROOT
+        return bool(ignore_fn(str(parent), [rel.name]))
+    for kept in (
+        "extension.yml",
+        "README.md",
+        "config-template.yml",
+        "commands/speckit.multirepo.implement.md",
+        "scripts/bash/check-prerequisites.sh",
+        "scripts/powershell/check-prerequisites.ps1",
+        "scripts/python/check_prerequisites.py",
+    ):
+        assert not matches(kept), f".extensionignore drops runtime file {kept}"
+    for dropped in (
+        "tests/test_step.py",
+        "step/multirepo-implement/__init__.py",
+        "workflow/multirepo/workflow.yml",
+        "install.sh",
+        "docs/tutorial.md",
+    ):
+        assert matches(dropped), f".extensionignore keeps {dropped}"
