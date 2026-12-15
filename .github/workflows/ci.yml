@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # step/multirepo-implement and tests import specify_cli, which requires Python >=3.11
+        # step/multirepo_implement and tests import specify_cli, which requires Python >=3.11
         python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4

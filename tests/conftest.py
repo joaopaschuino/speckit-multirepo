@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
-STEP_DIR = PACKAGE_ROOT / "step" / "multirepo-implement"
+STEP_DIR = PACKAGE_ROOT / "step" / "multirepo_implement"
 
 
 def load_step_package():

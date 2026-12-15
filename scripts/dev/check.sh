@@ -34,12 +34,7 @@ lint() {
 
 types() {
   echo "==> types"
-  # The step directory name is not a valid Python package name (it carries the
-  # step id, multirepo-implement), so mypy checks it through an importable alias.
-  mkdir -p .mypy-shim
-  ln -sfn ../step/multirepo-implement .mypy-shim/multirepo_implement
-  run mypy .mypy-shim/multirepo_implement scripts/python \
-    | sed 's#^\.mypy-shim/multirepo_implement/#step/multirepo-implement/#'
+  run mypy step/multirepo_implement scripts/python
 }
 
 tests() {

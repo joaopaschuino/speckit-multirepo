@@ -59,7 +59,7 @@ repos initialized with `specify init --integration <agent>`.
 Upgrade with `specify self upgrade` (uv-tool and pipx installs are upgraded
 automatically; `--dry-run` previews first). On Spec Kit 1.0.x, the
 extension and workflows still install, but the step has to be copied by
-hand: `cp -R step/multirepo-implement <central>/.specify/workflows/steps/`.
+hand: `cp -R step/multirepo_implement <central>/.specify/workflows/steps/multirepo-implement`.
 
 ### From a GitHub release (no clone needed)
 
@@ -100,7 +100,7 @@ Use `--release vX.Y.Z` for stable releases (from `main`) or `--release vX.Y.Z-be
 
 ```sh
 specify extension add <clone-dir> --dev
-specify workflow step add multirepo-implement --dev <clone-dir>/step/multirepo-implement
+specify workflow step add multirepo-implement --dev <clone-dir>/step/multirepo_implement
 specify workflow add <clone-dir>/workflow/multirepo --dev
 specify workflow add <clone-dir>/workflow/multirepo-check --dev
 specify workflow add <clone-dir>/workflow/multirepo-bootstrap --dev
@@ -820,7 +820,7 @@ an upstream RFC.
   bundle; only workspace and type layers are centralized sources of truth)
 - Input validation (CWE-78): every value from the manifest, the step
   configuration or a task file passes through
-  `step/multirepo-implement/validation.py` before reaching a subprocess —
+  `step/multirepo_implement/validation.py` before reaching a subprocess —
   clone `url`/`path` (see the bootstrap), `git check-ignore` paths, the
   step's `command` (a bare command name: no paths, spaces or shell
   metacharacters) and `model`, and the verification argv (exactly

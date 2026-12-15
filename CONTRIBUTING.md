@@ -35,7 +35,7 @@ The `test`, `lint`, and `types` jobs run `scripts/dev/check.sh`, the same entry 
 
 - **`test`**: `scripts/dev/check.sh test` across Python `3.11`, `3.12`, and `3.13` (`specify_cli` requires Python `>=3.11`).
 - **`lint`**: `scripts/dev/check.sh lint` — ruff (rules in `pyproject.toml`), `bash -n`, and shellcheck over every `.sh` file.
-- **`types`**: `scripts/dev/check.sh types` — mypy over `step/multirepo-implement` and `scripts/python`.
+- **`types`**: `scripts/dev/check.sh types` — mypy over `step/multirepo_implement` and `scripts/python`.
 - **`check-version`**:
   - On `develop`: requires `extension.yml` version to match `X.Y.Z-beta` and its base version to be strictly greater than the latest stable `v*` tag.
   - On `main`: requires a stable semver version `X.Y.Z`.

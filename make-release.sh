@@ -26,7 +26,7 @@ stage="$dist/step-multirepo-implement"
 rm -rf "$stage"
 mkdir -p "$stage"
 
-cp -R step/multirepo-implement/. "$stage/"
+cp -R step/multirepo_implement/. "$stage/"
 find "$stage" -name '__pycache__' -type d -exec rm -rf {} + 2>/dev/null || true
 
 artifact="$dist/step-multirepo-implement-$tag.zip"

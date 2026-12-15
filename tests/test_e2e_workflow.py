@@ -129,7 +129,7 @@ def read_run_state(central: Path) -> dict:
 def install_components():
     """Install the step and the workflows through the real CLI."""
     result = invoke_specify(
-        ["workflow", "step", "add", "multirepo-implement", "--dev", str(PACKAGE_ROOT / "step" / "multirepo-implement")]
+        ["workflow", "step", "add", "multirepo-implement", "--dev", str(PACKAGE_ROOT / "step" / "multirepo_implement")]
     )
     assert result.exit_code == 0, result.output
     for name in ("multirepo", "multirepo-check", "multirepo-bootstrap"):

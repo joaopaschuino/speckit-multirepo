@@ -97,7 +97,7 @@ def test_fresh_install_then_upgrade(tmp_path):
     assert (ext_dir / "commands").is_dir() and (ext_dir / "scripts").is_dir()
     for excluded in (
         "tests", "step", "workflow", "docs", "install.sh", ".git",
-        "pyproject.toml", "uv.lock", "scripts/dev", ".venv", ".mypy-shim", ".ruff_cache", ".mypy_cache",
+        "pyproject.toml", "uv.lock", "scripts/dev", ".venv", ".ruff_cache", ".mypy_cache",
     ):
         assert not (ext_dir / excluded).exists(), f"{excluded} installed"
     # The central repo gets the step + workflows via `workflow (step) add`,
@@ -320,7 +320,7 @@ def test_extensionignore_keeps_runtime_files():
         assert not matches(kept), f".extensionignore drops runtime file {kept}"
     for dropped in (
         "tests/test_step.py",
-        "step/multirepo-implement/__init__.py",
+        "step/multirepo_implement/__init__.py",
         "workflow/multirepo/workflow.yml",
         "install.sh",
         "docs/tutorial.md",

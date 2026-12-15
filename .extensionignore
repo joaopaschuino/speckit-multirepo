@@ -18,7 +18,6 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
-.mypy-shim/
 
 # Install / release tooling (used from the source tree, never at runtime)
 install.sh
