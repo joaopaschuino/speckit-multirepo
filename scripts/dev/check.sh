@@ -3,11 +3,13 @@
 # same tool versions (pinned in pyproject.toml, locked in uv.lock).
 #
 # Usage: scripts/dev/check.sh [all|lint|types|test] [pytest args...]
+#        scripts/dev/check.sh sandbox list | run <scenario> [--out DIR]
 #
 #   lint   ruff + bash -n + shellcheck over every *.sh
 #   types  mypy over the workflow step and the Python scripts
 #   test   pytest (extra arguments go to pytest; default: tests/)
 #   all    lint, types, then test (default)
+#   sandbox  run the orchestrator end to end in a throwaway workspace (scripts/dev/sandbox.py)
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -34,7 +36,7 @@ lint() {
 
 types() {
   echo "==> types"
-  run mypy step/multirepo_implement scripts/python
+  run mypy step/multirepo_implement scripts/python scripts/dev/sandbox.py
 }
 
 tests() {
@@ -48,9 +50,10 @@ case "$target" in
   lint) lint ;;
   types) types ;;
   test) tests "$@" ;;
+  sandbox) run python scripts/dev/sandbox.py "$@" ;;
   all) lint; types; tests "$@" ;;
   *)
-    echo "usage: $0 [all|lint|types|test] [pytest args...]" >&2
+    echo "usage: $0 [all|lint|types|test] [pytest args...] | sandbox list | sandbox run <scenario>" >&2
     exit 2
     ;;
 esac

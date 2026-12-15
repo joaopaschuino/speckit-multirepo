@@ -881,6 +881,17 @@ scripts/dev/check.sh types              # mypy
 scripts/dev/check.sh test tests/test_workspace.py -k waves   # any pytest arguments
 ```
 
+To see the orchestrator work end to end, `scripts/dev/check.sh sandbox list`
+prints the scenarios (the feature map: waves, retries, timeouts, holds,
+contract checks, …) and `scripts/dev/check.sh sandbox run <scenario>` builds a
+throwaway workspace, installs the step and workflows with the real `specify`
+CLI, runs the workflow against a fake agent (`tests/fixtures/fake-agent.sh`)
+and writes `evidence.json` (per-member results, orchestration page, agent
+calls, verification report). `tests/test_sandbox.py` compares every scenario
+with `tests/golden/sandbox/<scenario>.json`; after an intended behavior change,
+regenerate with `UPDATE_GOLDEN=1 scripts/dev/check.sh test tests/test_sandbox.py`
+and review the diff.
+
 `tests/test_workspace.py` covers the manifest parser/validator and wave
 computation; `tests/test_step.py` covers step execution with a stubbed
 integration; `tests/test_e2e_workflow.py` installs the components through the

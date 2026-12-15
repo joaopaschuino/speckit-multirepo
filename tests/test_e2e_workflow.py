@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import os
-import stat
 from pathlib import Path
 
 import pytest
@@ -37,36 +36,7 @@ def fake_agent(tmp_path, monkeypatch):
     background child that writes ``late-write`` after 4s, then hang.
     """
     log = tmp_path / "agent-log.jsonl"
-    script = tmp_path / "fake-agent.sh"
-    script.write_text(
-        "#!/bin/sh\n"
-        "log=\"${FAKE_AGENT_LOG:?}\"\n"
-        "{\n"
-        "  printf 'cwd=%s\\n' \"$(pwd)\"\n"
-        "  printf 'args=%s\\n' \"$*\"\n"
-        "  printf 'feature=%s\\n' \"${SPECIFY_FEATURE_DIRECTORY:-}\"\n"
-        "  printf 'no_persist=%s\\n' \"${SPECIFY_FEATURE_NO_PERSIST:-}\"\n"
-        "  printf -- '---\\n'\n"
-        "} >> \"$log\"\n"
-        "case \"$*\" in *feedback.md*)\n"
-        "  if [ -f fix-on-feedback ]; then : > fixed; fi ;;\n"
-        "esac\n"
-        "if [ -f hang-agent ]; then\n"
-        "  ( sleep 4; : > late-write ) &\n"
-        "  sleep 30\n"
-        "fi\n"
-        "if [ -f fail-agent ]; then\n"
-        "  exit 1\n"
-        "fi\n"
-        "tf=$(printf '%s' \"$*\" | grep -o 'tasks/[A-Za-z0-9_.-]*[.]md' | head -n 1)\n"
-        "f=\"${SPECIFY_FEATURE_DIRECTORY:-}/$tf\"\n"
-        "if [ -n \"$tf\" ] && [ -f \"$f\" ] && [ ! -f leave-open ]; then\n"
-        "  sed 's/^\\([[:space:]]*[-*][[:space:]]*\\)\\[ \\]/\\1[X]/' \"$f\" > \"$f.tmp\" && mv \"$f.tmp\" \"$f\"\n"
-        "fi\n"
-        "exit 0\n",
-        encoding="utf-8",
-    )
-    script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    script = PACKAGE_ROOT / "tests" / "fixtures" / "fake-agent.sh"
     monkeypatch.setenv("SPECKIT_INTEGRATION_CLAUDE_EXECUTABLE", str(script))
     monkeypatch.setenv("FAKE_AGENT_LOG", str(log))
     return log
