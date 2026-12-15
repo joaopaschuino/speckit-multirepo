@@ -48,7 +48,7 @@ case "$target" in
   lint) lint ;;
   types) types ;;
   test) tests "$@" ;;
-  all) lint && types && tests "$@" ;;
+  all) lint; types; tests "$@" ;;
   *)
     echo "usage: $0 [all|lint|types|test] [pytest args...]" >&2
     exit 2
