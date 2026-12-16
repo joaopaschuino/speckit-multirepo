@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from specify_cli.integrations.base import MarkdownIntegration
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 STEP_DIR = PACKAGE_ROOT / "step" / "multirepo_implement"
@@ -45,7 +46,7 @@ def load_workspace_module():
     return load_step_package().workspace
 
 
-class FakeIntegration:
+class FakeIntegration(MarkdownIntegration):
     """Stands in for a real integration in dispatch tests.
 
     Records every dispatch_command call for assertions; ``fail_repos`` maps
@@ -55,6 +56,7 @@ class FakeIntegration:
     """
 
     key = "fake"
+    registrar_config = {"dir": ".fake/commands", "extension": ".md"}
 
     def __init__(
         self,
@@ -117,7 +119,7 @@ def write_workspace(
 
 
 def make_member(root: Path, member_id: str, *, with_specify: bool = True) -> Path:
-    """Create a member repository directory with an integration.json."""
+    """Create a member repository with a fake integration and implement command."""
     member = root / f"repo-{member_id}"
     if with_specify:
         specify = member / ".specify"
@@ -125,6 +127,9 @@ def make_member(root: Path, member_id: str, *, with_specify: bool = True) -> Pat
         (specify / "integration.json").write_text(
             json.dumps({"integration": "fake"}), encoding="utf-8"
         )
+        commands = member / ".fake" / "commands"
+        commands.mkdir(parents=True, exist_ok=True)
+        (commands / "speckit.multirepo.implement.md").write_text("# Implement\n", encoding="utf-8")
     else:
         member.mkdir(parents=True, exist_ok=True)
     return member

@@ -136,6 +136,9 @@ def _build(root: Path, scenario: Scenario) -> Path:
         if not member.get("plain"):
             (repo / ".specify").mkdir(exist_ok=True)
             (repo / ".specify" / "integration.json").write_text('{"integration": "claude"}', encoding="utf-8")
+            skill = repo / ".claude" / "skills" / "speckit-multirepo-implement"
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").write_text("# Implement\n", encoding="utf-8")
         for sentinel in scenario.sentinels.get(member["id"], ()):
             (repo / sentinel).write_text("", encoding="utf-8")
 
