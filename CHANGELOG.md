@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Versions 1.0.1 and 1.1.0 were prepared but never published; their changes
+ship in this release.
+
+### Added
+
+- Beta prereleases from `develop`: every push publishes `vX.Y.Z-beta.N`
+  (`install.sh ... --release vX.Y.Z-beta.N`); the five most recent are kept.
+
+### Changed
+
+- Static validation uses the same parsers: literal strings are checked too
+  (`dry_run: "ture"` is now rejected up front), and `max_concurrency`,
+  `dispatch_timeout` and `verify_retries` must be integers (`1.5` is rejected
+  instead of being truncated).
+- The step's source directory is now `step/multirepo_implement` (a valid
+  Python package name, so linters and type checkers can analyze it). The step
+  type, its installed directory (`.specify/workflows/steps/multirepo-implement`)
+  and the release asset (`step-multirepo-implement-<tag>.zip`) are unchanged;
+  only manual `--dev` installs from a clone use the new path.
+
 ### Fixed
 
 - A step setting whose `{{ … }}` expression resolved to an unrecognized value
@@ -26,20 +46,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tests fail when the README, the step docstring or the orchestrate command
   drift from them.
 
-### Changed
-
-- Static validation uses the same parsers: literal strings are checked too
-  (`dry_run: "ture"` is now rejected up front), and `max_concurrency`,
-  `dispatch_timeout` and `verify_retries` must be integers (`1.5` is rejected
-  instead of being truncated).
-- The step's source directory is now `step/multirepo_implement` (a valid
-  Python package name, so linters and type checkers can analyze it). The step
-  type, its installed directory (`.specify/workflows/steps/multirepo-implement`)
-  and the release asset (`step-multirepo-implement-<tag>.zip`) are unchanged;
-  only manual `--dev` installs from a clone use the new path.
-
-## [1.0.1] - 2026-12-01
-
 ### Security
 
 - `scripts/python/check_prerequisites.py` now runs Spec Kit's core script
@@ -47,7 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `subprocess.run`, so `sys.argv` no longer reaches a subprocess sink. Arguments
   and exit codes are unchanged.
 - Input validation before every subprocess call (CWE-78), centralized in
-  `step/multirepo-implement/validation.py`:
+  `step/multirepo_implement/validation.py`:
   - bootstrap: a member `url` must be `https://`, `http://`, `ssh://`,
     `file://`, scp-like `[user@]host:path` or a local path; a leading `-`
     (git option injection), other schemes and remote helpers (`ext::`) are
@@ -72,7 +78,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Upgrade
 
 - Re-run the same `install.sh` command you used originally on the central
-  repository and on each member (`--release v1.0.1`). Manifests and
+  repository and on each member (`--release v1.2.0`). Manifests and
   configuration stay valid; a manifest member whose `url` or `path` was
   accepted before but is now rejected by the new validation fails with a
   `refusing to clone:` error instead of being cloned.
