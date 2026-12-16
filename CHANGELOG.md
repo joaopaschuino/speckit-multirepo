@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or verification are not dispatched. A missing command stops the run before
   dispatch and the error explains how to install it.
 
+### Changed
+
+- `speckit.multirepo.implement` now requires workers to execute tasks directly
+  in headless mode without delegating implementation. Mandatory extension hooks
+  still run as part of the command protocol.
+
 ## [1.2.0] - 2026-12-16
 
 Versions 1.0.1 and 1.1.0 were prepared but never published; their changes

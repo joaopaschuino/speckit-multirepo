@@ -338,6 +338,8 @@ def test_extension_installs_and_registers_commands(tmp_path, fake_agent, monkeyp
     assert (member / ".specify" / "extensions" / "multirepo" / "extension.yml").is_file()
     skills = member / ".claude" / "skills"
     assert (skills / "speckit-multirepo-implement").exists()
+    worker_prompt = (skills / "speckit-multirepo-implement" / "SKILL.md").read_text(encoding="utf-8")
+    assert "## Direct execution (headless mode)" in worker_prompt
     assert (skills / "speckit-multirepo-tasks").exists()
     assert (skills / "speckit-multirepo-help").exists()
     assert (skills / "speckit-multirepo-domain").exists()
