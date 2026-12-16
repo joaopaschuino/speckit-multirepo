@@ -67,20 +67,20 @@ In each **member repository**:
 
 ```sh
 specify extension add multirepo --from \
-  https://github.com/joaopaschuino/speckit-multirepo/archive/refs/tags/v1.2.0.zip
+  https://github.com/joaopaschuino/speckit-multirepo/archive/refs/tags/v1.0.0.zip
 ```
 
 In the **central specs repository**, the two commands above plus:
 
 ```sh
 specify workflow step add multirepo-implement --from \
-  https://github.com/joaopaschuino/speckit-multirepo/releases/download/v1.2.0/step-multirepo-implement-v1.2.0.zip
+  https://github.com/joaopaschuino/speckit-multirepo/releases/download/v1.0.0/step-multirepo-implement-v1.0.0.zip
 specify workflow add multirepo --from \
-  https://raw.githubusercontent.com/joaopaschuino/speckit-multirepo/v1.2.0/workflow/multirepo/workflow.yml
+  https://raw.githubusercontent.com/joaopaschuino/speckit-multirepo/v1.0.0/workflow/multirepo/workflow.yml
 specify workflow add multirepo-check --from \
-  https://raw.githubusercontent.com/joaopaschuino/speckit-multirepo/v1.2.0/workflow/multirepo-check/workflow.yml
+  https://raw.githubusercontent.com/joaopaschuino/speckit-multirepo/v1.0.0/workflow/multirepo-check/workflow.yml
 specify workflow add multirepo-bootstrap --from \
-  https://raw.githubusercontent.com/joaopaschuino/speckit-multirepo/v1.2.0/workflow/multirepo-bootstrap/workflow.yml
+  https://raw.githubusercontent.com/joaopaschuino/speckit-multirepo/v1.0.0/workflow/multirepo-bootstrap/workflow.yml
 ```
 
 (The step install asks an interactive trust confirmation before downloading —
@@ -90,11 +90,13 @@ default-deny; answer `yes`.)
 
 ```sh
 ./install.sh central /path/to/central-repo                     # local (--dev) mode
-./install.sh member  /path/to/member-repo --release v1.2.0     # stable release
-./install.sh member  /path/to/member-repo --release v1.3.0-beta.N   # beta prerelease from develop
+./install.sh member  /path/to/member-repo --release v1.0.0     # published release
+./install.sh member  /path/to/member-repo --release vX.Y.Z-beta.N  # beta built from develop
 ```
 
-Use `--release vX.Y.Z` for stable releases (from `main`) or `--release vX.Y.Z-beta.N` to try an automated beta prerelease published from `develop`.
+Use `--release vX.Y.Z` with any [published release](https://github.com/joaopaschuino/speckit-multirepo/releases),
+or `--release vX.Y.Z-beta.N` with a beta (every push to `develop` that passes CI
+publishes one; the five most recent are kept).
 
 `install.sh` runs, respectively:
 
@@ -116,9 +118,9 @@ idempotently. Nothing else in your repositories is touched; governance
 bundles are regenerated per dispatch, so there is nothing to migrate.
 
 ```sh
-./install.sh central /path/to/central-repo --release v1.2.0   # or --dev <clone-dir>
-./install.sh member  /path/to/member-a --release v1.2.0
-./install.sh member  /path/to/member-b --release v1.2.0
+./install.sh central /path/to/central-repo --release v1.0.0   # or --dev <clone-dir>
+./install.sh member  /path/to/member-a --release v1.0.0
+./install.sh member  /path/to/member-b --release v1.0.0
 
 specify workflow run multirepo-check   # verify: every member should report ready
 ```
@@ -900,23 +902,21 @@ real CLI and runs/resumes a workflow against a fake agent executable
 
 ## Releasing
 
-Releases follow the `feature → develop → release → main` workflow automated by GitHub Actions (see [CONTRIBUTING.md](CONTRIBUTING.md) for the full specification):
+Two branches: `develop` receives every PR and is the beta channel; `main` is
+the stable channel and only moves when a release is published.
 
-1. **Features → `develop`**: open feature/fix PRs targeting `develop` (`extension.yml` carries `X.Y.Z-beta`). CI runs pytest (Python 3.11–3.13), shell lint (`bash -n` + `shellcheck`), and version checks.
-2. **Automatic betas**: every push to `develop` triggers `.github/workflows/prerelease.yml`, which stamps `X.Y.Z-beta.<run_number>` into `extension.yml` on a detached tag `vX.Y.Z-beta.N`, builds the step zip via `./make-release.sh`, publishes a GitHub prerelease, and prunes older betas (keeping the 5 most recent).
-3. **Start a release**: manually dispatch `.github/workflows/release-start.yml` (`Actions → Release Start → Run workflow`). It cuts `release/X.Y.Z` from `develop`, strips `-beta` from `extension.yml`, pushes the branch, and opens a PR `release/X.Y.Z → main`.
-4. **Review & merge**: update `CHANGELOG.md` (and README install examples if needed) on `release/X.Y.Z`, wait for CI, and merge into `main`.
-5. **Publish stable release**: tag the merged commit on `main` and push:
-   ```sh
-   git checkout main && git pull
-   git tag vX.Y.Z
-   git push origin vX.Y.Z
-   ```
-   `.github/workflows/release.yml` validates the tag against `extension.yml`, builds `dist/step-multirepo-implement-vX.Y.Z.zip` with `./make-release.sh`, and publishes the stable GitHub release.
-6. **Automatic post-release**: merging the `release/*` PR into `main` triggers `.github/workflows/post-release.yml`, which merges `origin/main` back into `develop` and bumps `extension.yml` to `X.(Y+1).0-beta` (minor bump by default; merge conflicts fail the workflow for manual resolution).
+- **Betas**: every push to `develop` that passes CI publishes
+  `<next minor>-beta.<N>` (`.github/workflows/prerelease.yml`). The tag points
+  at a detached commit with the beta version in `extension.yml`, so `develop`
+  is not touched; only the five most recent betas are kept.
+- **Releases**: run **Actions → Release → Run workflow** on `develop` with the
+  new version (`X.Y.Z`). The workflow runs the full check, stamps the version
+  into `extension.yml`, the README install examples and `CHANGELOG.md` (the
+  `[Unreleased]` section becomes the release notes), commits and tags
+  `vX.Y.Z`, pushes `develop` and fast-forwards `main` to it, builds the step
+  archive with `./make-release.sh` and publishes the GitHub release.
 
-The extension installs straight from the tag archive; the custom step ships
-as a dedicated release asset because `specify workflow step add --from`
-expects `step.yml` at the archive root. Users install stable builds with
-`--release vX.Y.Z` and beta builds with `--release vX.Y.Z-beta.N`.
+See [CONTRIBUTING.md](CONTRIBUTING.md). The extension installs straight from
+the tag archive; the custom step ships as a dedicated release asset because
+`specify workflow step add --from` expects `step.yml` at the archive root.
 

@@ -36,7 +36,7 @@ lint() {
 
 types() {
   echo "==> types"
-  run mypy step/multirepo_implement scripts/python scripts/dev/sandbox.py
+  run mypy step/multirepo_implement scripts/python scripts/dev/sandbox.py scripts/dev/release.py
 }
 
 tests() {

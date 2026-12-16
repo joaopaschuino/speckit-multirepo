@@ -1,57 +1,73 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - 'v*'
-      - '!v*-*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release (X.Y.Z); run on develop. CHANGELOG [Unreleased] becomes its notes"
+        required: true
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   release:
-    name: Build and publish stable release
+    name: Release v${{ inputs.version }}
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.version }}
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Validate tag matches extension.yml and release does not exist
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Require develop
         run: |
-          set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "error: tag '${tag}' is not a stable semver tag (expected vX.Y.Z)" >&2
+          if [ "$GITHUB_REF" != "refs/heads/develop" ]; then
+            echo "error: run the Release workflow on develop (got $GITHUB_REF)" >&2
             exit 1
           fi
 
-          tag_version="${tag#v}"
-          ext_version="$(sed -n 's/^  version: "\(.*\)"/\1/p' extension.yml | head -1)"
-          if [ -z "$ext_version" ]; then
-            echo "error: cannot read version from extension.yml" >&2
-            exit 1
-          fi
-          if [ "$tag_version" != "$ext_version" ]; then
-            echo "error: tag version '${tag_version}' does not match extension.yml version '${ext_version}'" >&2
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Require main to fast-forward to develop
+        run: |
+          if ! git merge-base --is-ancestor origin/main HEAD; then
+            echo "error: main has commits that are not in develop; merge main into develop first" >&2
             exit 1
           fi
 
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "error: GitHub release '${tag}' already exists" >&2
-            exit 1
-          fi
-          echo "OK: tag ${tag} matches extension.yml (${ext_version}) and no release exists yet"
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.13.13"
+          python-version: "3.11"
 
-      - name: Build release artifact
-        run: ./make-release.sh
+      - name: Check (lint, types, tests)
+        run: scripts/dev/check.sh
 
-      - name: Publish stable release
+      - name: Stamp the version into extension.yml, README.md and CHANGELOG.md
+        run: uv run --locked python scripts/dev/release.py "$VERSION" --notes dist/release-notes.md
+
+      - name: Commit and tag, then re-check the docs against the new tag
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "release: v${VERSION}"
+          git tag -a "v${VERSION}" -m "Release v${VERSION}"
+          scripts/dev/check.sh test tests/test_release_refs.py tests/test_docs_contract.py
+
+      - name: Push develop, main (fast-forward) and the tag together
+        run: git push --atomic origin HEAD:develop HEAD:main "refs/tags/v${VERSION}"
+
+      - name: Build the step archive
+        run: ./make-release.sh "$VERSION"
+
+      - name: Publish the release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
-          name: ${{ github.ref_name }}
-          prerelease: false
-          generate_release_notes: true
+          tag_name: v${{ inputs.version }}
+          name: v${{ inputs.version }}
+          body_path: dist/release-notes.md
           files: dist/step-multirepo-implement-*.zip

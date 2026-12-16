@@ -12,8 +12,9 @@ ship in this release.
 
 ### Added
 
-- Beta prereleases from `develop`: every push publishes `vX.Y.Z-beta.N`
-  (`install.sh ... --release vX.Y.Z-beta.N`); the five most recent are kept.
+- Beta prereleases: every push to `develop` that passes CI publishes
+  `vX.Y.Z-beta.N` (install with `install.sh ... --release vX.Y.Z-beta.N`); the
+  five most recent are kept.
 
 ### Changed
 

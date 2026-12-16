@@ -8,10 +8,8 @@
 # straight from the tag archive; the step needs a dedicated archive because
 # `specify workflow step add --from` expects step.yml at the archive root).
 #
-# After building, publish with:
-#   git tag vX.Y.Z && git push origin vX.Y.Z
-#   gh release create vX.Y.Z dist/step-multirepo-implement-X.Y.Z.zip \
-#     --title "vX.Y.Z" --notes-file CHANGELOG-excerpt
+# Called by .github/workflows/release.yml, which publishes the archive; run it
+# locally to inspect what a release would ship.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")" && pwd)"
