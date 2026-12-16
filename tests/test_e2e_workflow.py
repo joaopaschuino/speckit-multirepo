@@ -62,9 +62,7 @@ def central(tmp_path, fake_agent, monkeypatch):
     # per test via the environment.
     for member_id in ("s3", "lambda"):
         member = tmp_path / f"repo-{member_id}"
-        (member / ".specify" / "integration.json").write_text(
-            json.dumps({"integration": "claude"}), encoding="utf-8"
-        )
+        set_up_claude_member(member)
     feature = make_feature(
         root,
         task_files={"s3": "- [ ] s3 task\n", "lambda": "- [ ] lambda task\n"},
@@ -72,6 +70,15 @@ def central(tmp_path, fake_agent, monkeypatch):
     monkeypatch.setenv("SPECKIT_WORKFLOW_RUN_ID", RUN_ID)
     monkeypatch.chdir(root)
     return root, feature, lambda_repo
+
+
+def set_up_claude_member(member: Path) -> None:
+    specify = member / ".specify"
+    specify.mkdir(parents=True, exist_ok=True)
+    (specify / "integration.json").write_text(json.dumps({"integration": "claude"}), encoding="utf-8")
+    skill = member / ".claude" / "skills" / "speckit-multirepo-implement"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("# Implement\n", encoding="utf-8")
 
 
 def invoke_specify(argv):
@@ -91,8 +98,8 @@ def read_agent_log(log: Path) -> list[dict[str, str]]:
     return records
 
 
-def read_run_state(central: Path) -> dict:
-    state_path = central / ".specify" / "workflows" / "runs" / RUN_ID / "state.json"
+def read_run_state(central: Path, run_id: str = RUN_ID) -> dict:
+    state_path = central / ".specify" / "workflows" / "runs" / run_id / "state.json"
     return json.loads(state_path.read_text(encoding="utf-8"))
 
 
@@ -202,6 +209,37 @@ def test_multirepo_check_reports_without_dispatch(central):
     assert members["s3"]["integration"] == "claude"
     assert members["s3"]["constitution"].endswith("constitutions/s3.md")
     assert members["lambda"]["status"] == "ready"
+
+
+def test_command_missing_is_reported_and_blocks_dispatch(central, fake_agent, monkeypatch):
+    root, feature, lambda_repo = central
+    install_components()
+    (lambda_repo / ".claude" / "skills" / "speckit-multirepo-implement" / "SKILL.md").unlink()
+
+    result = invoke_specify(
+        ["workflow", "run", "multirepo-check", "-i", f"feature={feature.relative_to(root).as_posix()}"]
+    )
+    assert result.exit_code == 0, result.output
+    output = read_run_state(root)["step_results"]["check"]["output"]
+    members = {member["repo"]: member for member in output["members"]}
+    assert members["s3"]["status"] == "ready"
+    assert members["lambda"]["status"] == "command-missing"
+    reason = members["lambda"]["reason"]
+    assert "speckit.multirepo.implement" in reason
+    assert "specify extension add multirepo" in reason
+    assert output["waves"] == [["s3"]]
+    assert output["missing"] == []
+    assert not fake_agent.exists()
+
+    run_id = f"{RUN_ID}-implement"
+    monkeypatch.setenv("SPECKIT_WORKFLOW_RUN_ID", run_id)
+    result = run_multirepo(root, feature, "missing=skip")
+    assert result.exit_code == 1, result.output
+    assert not fake_agent.exists()
+    state = read_run_state(root, run_id)
+    implement = state["step_results"]["implement"]
+    assert implement["status"] == "failed"
+    assert f"lambda: {reason}" in implement["error"]
 
 
 def test_mistyped_dry_run_input_fails_without_dispatch(central):
@@ -465,11 +503,7 @@ def test_monorepo_members_are_subdirectories(tmp_path, fake_agent, monkeypatch):
         ],
     )
     for rel in members.values():
-        specify = root / rel / ".specify"
-        specify.mkdir(parents=True)
-        (specify / "integration.json").write_text(
-            json.dumps({"integration": "claude"}), encoding="utf-8"
-        )
+        set_up_claude_member(root / rel)
     feature = make_feature(
         root,
         task_files={

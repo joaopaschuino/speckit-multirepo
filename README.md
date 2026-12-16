@@ -590,8 +590,8 @@ active feature) and `--auto` for a non-interactive run.
    It never generates spec, plan, or tasks.
 2. **Pre-flight** — `specify workflow run multirepo-check --json`; any
    participant in `no-dispatch` / `no-integration` / `unknown-integration` /
-   `constitution-missing` is reported with its fix and nothing is
-   dispatched.
+   `command-missing` / `constitution-missing` is reported with its fix and
+   nothing is dispatched.
 3. **Dispatch** — `specify workflow run multirepo -i feature=<dir>` in the
    background, polling its output (a dispatch may last up to
    `dispatch_timeout` per member). The `confirm` and `review` gates are
@@ -633,10 +633,12 @@ Two tools keep the workspace healthy as the team grows:
 **`specify workflow run multirepo-check`** — a read-only doctor for the
 workspace. It runs the orchestrator step in `dry_run` mode: every declared
 member is classified (`ready` / `not-cloned` / `not-initialized` /
-`no-integration` / `unknown-integration` / `no-dispatch` /
+`no-integration` / `unknown-integration` / `no-dispatch` / `command-missing` /
 `constitution-missing`), participation is computed against the active
 feature (or the whole workspace when no feature is given), and dispatch
-waves are listed — nothing is dispatched. Use `--json` for a
+waves are listed — nothing is dispatched. If the default implement command
+is missing, install or re-register the multirepo extension in that member
+with `specify extension add` (see [Install](#install)). Use `--json` for a
 machine-readable report:
 
 ```sh

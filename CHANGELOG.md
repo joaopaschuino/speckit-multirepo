@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `multirepo-check` reports `command-missing` for members that do not have the
+  configured command installed. Implementation runs stop before dispatch and
+  tell the user how to install the command.
+
 ## [1.2.0] - 2026-12-16
 
 Versions 1.0.1 and 1.1.0 were prepared but never published; their changes

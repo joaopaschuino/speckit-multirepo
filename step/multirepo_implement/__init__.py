@@ -50,7 +50,8 @@ subsets.
 
 ``dry_run: true`` turns the step into a read-only workspace report: every
 declared member is classified (ready / not-cloned / not-initialized /
-no-integration / unknown-integration / no-dispatch / constitution-missing),
+no-integration / unknown-integration / no-dispatch / command-missing /
+constitution-missing),
 participation and waves are computed, and nothing is dispatched. Each member
 entry also carries its ``domain`` and ``communicates_with`` when declared, and
 ``topology`` holds a Mermaid flowchart of the whole workspace (domains,
@@ -70,8 +71,8 @@ wraps this mode.
 only part of the workspace: participants that are not cloned locally (or not
 initialized) are recorded as ``status: missing`` in the results and the
 ready members are dispatched. Configuration errors (no integration,
-unknown integration, no dispatch support, missing constitution file) still
-fail the run in both modes.
+unknown integration, no dispatch support, missing command or constitution
+file) still fail the run in both modes.
 
 Members may also declare a shared ``constitution`` file (stored in the
 central repository, e.g. ``constitutions/lambda.md``) in
@@ -100,6 +101,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from specify_cli.integrations.base import IntegrationBase
 from specify_cli.workflows.base import StepBase, StepContext, StepResult, StepStatus
 from specify_cli.workflows.expressions import evaluate_expression
 
@@ -169,8 +171,44 @@ _CONFIG_ERROR_STATUSES: tuple[ReadinessStatus, ...] = (
     "no-integration",
     "unknown-integration",
     "no-dispatch",
+    "command-missing",
     "constitution-missing",
 )
+
+
+def _command_installed(integration: IntegrationBase, project_root: Path, command: str) -> bool:
+    registrar = integration.registrar_config or {}
+    directory = registrar.get("dir")
+    suffix = registrar.get("extension")
+    if not directory or not suffix:
+        return False
+
+    stem = command.removeprefix("speckit.")
+    if suffix != "/SKILL.md" and integration.is_skills_mode(project_root=project_root):
+        directory = (integration.config or {}).get("folder") or ".agents"
+        directory = Path(directory) / "skills"
+        suffix = "/SKILL.md"
+
+    if suffix == "/SKILL.md":
+        name = "speckit-" + stem.replace(".", "-")
+    else:
+        name = "speckit." + stem
+        formatter = registrar.get("format_name")
+        if formatter is not None:
+            name = formatter(name)
+
+    if registrar.get("home_scoped"):
+        if not (project_root / registrar["detect_dir"]).is_dir():
+            return False
+        parts = stem.split(".")
+        if len(parts) > 1:
+            manifest = project_root / ".specify" / "extensions" / parts[0] / "extension.yml"
+            if not manifest.is_file():
+                return False
+    destination = project_root / Path(directory).expanduser()
+    if not destination.exists() and (legacy := registrar.get("legacy_dir")):
+        destination = project_root / legacy
+    return (destination / f"{name}{suffix}").is_file()
 
 
 class MultiRepoImplementStep(StepBase):
@@ -302,7 +340,7 @@ class MultiRepoImplementStep(StepBase):
             classify_scope = list(workspace.members)
         else:
             classify_scope = [m for m in participants if m.id not in held]
-        report = self._classify_members(classify_scope, workspace.root, verify_only)
+        report = self._classify_members(classify_scope, workspace.root, settings["command"], verify_only)
         participant_ids = {member.id for member in participants}
         output["members"] = []
         for member in classify_scope:
@@ -602,15 +640,17 @@ class MultiRepoImplementStep(StepBase):
     def _classify_members(
         members: list[Member],
         workspace_root: Path,
+        command: str,
         verify_only: set[str] | frozenset[str] = frozenset(),
     ) -> dict[str, Readiness]:
         """Classify each member's dispatch readiness.
 
         Returns ``{member_id: {"status", "integration", "reason"}}`` with
         statuses ``ready``, ``not-cloned``, ``not-initialized``,
-        ``no-integration``, ``unknown-integration``, ``no-dispatch``, and
-        ``constitution-missing``. ``ready`` entries carry the resolved
-        integration key; every other entry carries an actionable reason.
+        ``no-integration``, ``unknown-integration``, ``no-dispatch``,
+        ``command-missing``, and ``constitution-missing``. ``ready`` entries
+        carry the resolved integration key; every other entry carries an
+        actionable reason.
         Verification-only members dispatch no agent, so only their path has
         to exist (it may be a plain repository, e.g. a contracts repo).
         """
@@ -690,6 +730,21 @@ class MultiRepoImplementStep(StepBase):
                 continue
 
             entry["integration"] = key
+            if not _command_installed(impl, member.path, command):
+                entry["status"] = "command-missing"
+                reason = f"command {command!r} is not installed for integration {key!r} in {member.path}"
+                if command.removeprefix("speckit.").startswith("multirepo."):
+                    reason += (
+                        "; install or re-register the multirepo extension in the member repository "
+                        "with 'specify extension add multirepo --from <extension-zip-url>' "
+                        "(use --force if already installed)"
+                    )
+                else:
+                    reason += (
+                        "; install the configured command in the member repository "
+                        "(for extension commands, use 'specify extension add')"
+                    )
+                entry["reason"] = reason
             report[member.id] = entry
         return report
 

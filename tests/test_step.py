@@ -641,6 +641,40 @@ def test_execute_dry_run_reports_without_dispatch(
     assert "m_lambda -.-> m_s3" in result.output["topology"]
 
 
+@pytest.mark.parametrize(
+    ("integration", "artifact"),
+    [
+        ("claude", ".claude/skills/speckit-custom-run/SKILL.md"),
+        ("gemini", ".gemini/commands/speckit.custom.run.toml"),
+        ("copilot", ".github/skills/speckit-custom-run/SKILL.md"),
+    ],
+)
+def test_execute_dry_run_checks_the_resolved_command(integration, artifact, workspace_setup, step_module):
+    central, members, feature = workspace_setup
+    for member in members.values():
+        (member / ".specify" / "integration.json").write_text(json.dumps({"integration": integration}))
+    installed = members["s3"] / artifact
+    installed.parent.mkdir(parents=True)
+    installed.write_text("# Custom command\n", encoding="utf-8")
+
+    result = step_module.MultiRepoImplementStep().execute(
+        {
+            "id": "i",
+            "type": "multirepo-implement",
+            "feature": str(feature),
+            "dry_run": True,
+            "command": "{{ inputs.command }}",
+        },
+        make_context(step_module, central, inputs={"command": "speckit.custom.run"}),
+    )
+
+    assert result.status == step_module.StepStatus.COMPLETED
+    report = {member["repo"]: member for member in result.output["members"]}
+    assert report["s3"]["status"] == "ready"
+    assert report["lambda"]["status"] == "command-missing"
+    assert "speckit.custom.run" in report["lambda"]["reason"]
+
+
 def test_execute_dry_run_without_feature_reports_whole_workspace(
     tmp_path, step_module, monkeypatch, dispatch_calls
 ):
