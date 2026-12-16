@@ -458,9 +458,9 @@ ready: false
 ---
 ```
 
-is held back (`status: not-ready`, listed in `not_ready`), and so is every
-participant that depends on it; the rest of the feature dispatches. Remove
-the flag and re-run to dispatch the remainder.
+is held back (`status: not-ready`, listed in `not_ready`), even if the file
+contains no tasks or verification. Its dependents are also held; the rest
+of the feature dispatches. Remove the flag and re-run to dispatch the remainder.
 
 ### Cross-repo contract checks — verification-only members
 

@@ -336,6 +336,7 @@ class MultiRepoImplementStep(StepBase):
             for member in candidates
             if feature_dir is not None
         }
+        held = self._held_members(workspace, candidates, task_texts)
         members_with_tasks = {
             member_id for member_id, text in task_texts.items() if has_task_checkboxes(text)
         }
@@ -348,7 +349,7 @@ class MultiRepoImplementStep(StepBase):
             member for member in candidates
             if feature_dir is None or member.id in members_with_tasks or member.id in verify_only
         ]
-        if not participants and not settings["dry_run"]:
+        if not participants and not held and not settings["dry_run"]:
             return StepResult(
                 status=StepStatus.FAILED,
                 output=output,
@@ -358,8 +359,6 @@ class MultiRepoImplementStep(StepBase):
                     "(run /speckit.multirepo.tasks in the central repository)."
                 ),
             )
-        held = self._held_members(workspace, participants, task_texts)
-
         # 4. Member readiness classification (filesystem + integration).
         if settings["dry_run"]:
             classify_scope = list(workspace.members)
@@ -513,7 +512,7 @@ class MultiRepoImplementStep(StepBase):
                     "exit_code": None,
                 }
             )
-        for member in participants:
+        for member in candidates:
             if member.id in held:
                 results.append(
                     {
@@ -595,31 +594,31 @@ class MultiRepoImplementStep(StepBase):
     @staticmethod
     def _held_members(
         workspace: Workspace,
-        participants: list[Member],
+        candidates: list[Member],
         task_texts: dict[str, str],
     ) -> dict[str, str]:
         """Members held back by ``ready: false``, with the reason.
 
         A member whose task file front matter sets ``ready: false`` is held,
-        and so is every participant depending on it, directly or through
-        another held participant — a consumer or contract check never runs
+        and so is every candidate depending on it, directly or through
+        another held candidate — a consumer or contract check never runs
         ahead of a producer that was deliberately left out.
         """
-        participant_ids = {member.id for member in participants}
+        candidate_ids = {member.id for member in candidates}
         held = {
             member.id: "task file front matter sets 'ready: false'"
-            for member in participants
+            for member in candidates
             if not is_marked_ready(task_texts.get(member.id, ""))
         }
         graph = {member.id: member.depends_on for member in workspace.members}
         changed = True
         while changed:
             changed = False
-            for member in participants:
+            for member in candidates:
                 if member.id in held:
                     continue
                 blockers = sorted(
-                    dep for dep in graph[member.id] if dep in held and dep in participant_ids
+                    dep for dep in graph[member.id] if dep in held and dep in candidate_ids
                 )
                 if blockers:
                     held[member.id] = f"depends on not-ready member(s): {', '.join(blockers)}"

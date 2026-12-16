@@ -1199,12 +1199,13 @@ def test_verification_command_timeout(workspace_setup, step_module, monkeypatch,
     assert s3["status"] == "failed"
 
 
+@pytest.mark.parametrize("task_body", ["- [ ] T001\n", ""])
 def test_ready_false_holds_member_and_dependents(
-    workspace_setup, step_module, monkeypatch, dispatch_calls
+    task_body, workspace_setup, step_module, monkeypatch, dispatch_calls
 ):
     central, members, feature = workspace_setup
     (feature / "tasks.md").write_text(ORCHESTRATION_PAGE, encoding="utf-8")
-    (feature / "tasks" / "s3.md").write_text("---\nready: false\n---\n- [ ] T001\n", encoding="utf-8")
+    (feature / "tasks" / "s3.md").write_text(f"---\nready: false\n---\n{task_body}", encoding="utf-8")
     patch_integration(monkeypatch, dispatch_calls)
 
     result = run_step(step_module, central, feature)
@@ -1216,6 +1217,10 @@ def test_ready_false_holds_member_and_dependents(
     assert per_repo["s3"]["status"] == "not-ready"
     assert "depends on not-ready member(s): s3" in per_repo["lambda"]["reason"]
     assert "pending" in (feature / "tasks.md").read_text(encoding="utf-8")
+
+    check = run_step(step_module, central, feature, dry_run=True)
+    assert check.output["waves"] == []
+    assert check.output["not_ready"] == ["lambda", "s3"]
 
 
 def test_ready_false_dispatches_the_rest(tmp_path, step_module, monkeypatch, dispatch_calls):
