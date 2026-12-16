@@ -22,6 +22,7 @@ def run_note(project: Path) -> subprocess.CompletedProcess[str]:
         ["bash", str(SCRIPT), str(project)],
         capture_output=True,
         text=True,
+        check=False,
     )
 
 

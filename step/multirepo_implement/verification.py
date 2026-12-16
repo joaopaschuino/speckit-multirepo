@@ -31,8 +31,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import yaml
 
+from .contract import CheckResult, MemberResult, PageStatus, VerificationOutcome
+from .tasks import strip_examples
 from .validation import UnsafeArgumentError, validate_shell_argv
 
 #: Verification artifacts live here, relative to the feature directory.
@@ -44,14 +45,10 @@ RESULT_LOG_TAIL = 2000
 
 _SECTION_RE = re.compile(r"^##\s+Verification\s*$", re.IGNORECASE | re.MULTILINE)
 _NEXT_HEADING_RE = re.compile(r"^#{1,2}\s", re.MULTILINE)
-_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
-_FENCE_OPEN_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>[^\n]*)")
 _COMMAND_LINE_RE = re.compile(
     r"^\s*[-*]\s+(?:(?P<name>[^`:\n]+?):\s*)?(?P<tick>`+)(?P<command>.+?)(?P=tick)(?P<rest>.*)$"
 )
 _EXPECTED_EXIT_RE = re.compile(r"\bexit(?:\s+code)?\s*[:=]?\s*(?P<code>\d+)", re.IGNORECASE)
-_CHECKBOX_RE = re.compile(r"^\s*[-*]\s+\[(?P<mark>[ xX])\]", re.MULTILINE)
-_FRONT_MATTER_RE = re.compile(r"\A---[ \t]*\r?\n(?P<body>.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 
 #: Serializes read-modify-write of the orchestration page across the
 #: threads of a parallel wave.
@@ -81,7 +78,7 @@ def parse_verification(text: str) -> list[VerificationCommand] | None:
     following = _NEXT_HEADING_RE.search(body)
     if following is not None:
         body = body[: following.start()]
-    body = _strip_fences(_COMMENT_RE.sub("", body))
+    body = strip_examples(body)
 
     commands: list[VerificationCommand] = []
     for line in body.splitlines():
@@ -103,85 +100,6 @@ def parse_verification(text: str) -> list[VerificationCommand] | None:
     return commands
 
 
-def _fence_opener(line: str) -> re.Match[str] | None:
-    """Match a fence opener, or None for a line that merely looks like one.
-
-    CommonMark: fences are indented at most 3 spaces, and the info string of
-    a backtick fence may not contain a backtick — so a paragraph starting
-    with an inline ```code``` span does not open a block.
-    """
-    match = _FENCE_OPEN_RE.match(line)
-    if match is None:
-        return None
-    if match.group("fence")[0] == "`" and "`" in match.group("info"):
-        return None
-    return match
-
-
-def _strip_fences(text: str) -> str:
-    """Drop fenced code blocks (CommonMark-style) from *text*.
-
-    A block opens with 3+ backticks or tildes and closes only on a line made
-    of the same character, at least as long as the opener — so a ````
-    block can contain ``` fences. An unclosed block is kept as text: hiding
-    the rest of the file could hide real tasks.
-    """
-    out: list[str] = []
-    pending: list[str] = []
-    fence: str | None = None
-    for line in text.splitlines(keepends=True):
-        match = _FENCE_OPEN_RE.match(line)
-        if fence is None:
-            opener = _fence_opener(line)
-            if opener:
-                fence = opener.group("fence")
-                pending = [line]
-            else:
-                out.append(line)
-            continue
-        pending.append(line)
-        if (
-            match
-            and line.strip() == match.group("fence")
-            and match.group("fence")[0] == fence[0]
-            and len(match.group("fence")) >= len(fence)
-        ):
-            fence = None
-            pending = []
-    out.extend(pending)
-    return "".join(out)
-
-
-def task_lines(text: str) -> list[str]:
-    """Lines of a task file outside HTML comments and fenced code blocks.
-
-    Checkboxes inside those are examples, not tasks.
-    """
-    return _strip_fences(_COMMENT_RE.sub("", text)).splitlines()
-
-
-def has_task_checkboxes(text: str) -> bool:
-    """True when the task file lists at least one ``- [ ]``/``- [x]`` task."""
-    return any(_CHECKBOX_RE.match(line) for line in task_lines(text))
-
-
-def is_marked_ready(text: str) -> bool:
-    """False when the task file's YAML front matter sets ``ready: false``."""
-    match = _FRONT_MATTER_RE.match(text)
-    if match is None:
-        return True
-    try:
-        data = yaml.safe_load(match.group("body"))
-    except yaml.YAMLError:
-        return True
-    if not isinstance(data, dict):
-        return True
-    ready = data.get("ready", True)
-    if isinstance(ready, str):
-        return ready.strip().lower() not in ("false", "no", "0")
-    return ready is not False
-
-
 def run_verification(
     commands: list[VerificationCommand],
     *,
@@ -190,7 +108,7 @@ def run_verification(
     log_path: Path,
     attempt: int,
     label: str,
-) -> dict[str, Any]:
+) -> VerificationOutcome:
     """Run every command in a POSIX shell with *cwd* as working directory.
 
     All commands run (a failure does not short-circuit the rest), so retry
@@ -200,7 +118,7 @@ def run_verification(
     "commands": [...]}``.
     """
     shell = shutil.which("sh")
-    results: list[dict[str, Any]] = []
+    results: list[CheckResult] = []
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("a", encoding="utf-8") as log:
         log.write(f"### attempt {attempt} ({label})\n")
@@ -363,6 +281,7 @@ def _process_table() -> list[tuple[int, int]]:
             capture_output=True,
             text=True,
             timeout=10,
+            check=False,
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return table
@@ -377,7 +296,7 @@ def write_feedback(
     feedback_path: Path,
     member_id: str,
     tasks_file: str,
-    verification: dict[str, Any],
+    verification: VerificationOutcome,
     log_path: Path,
 ) -> Path:
     """Write the retry feedback file handed to the member's next dispatch."""
@@ -446,7 +365,7 @@ def write_feedback(
     return feedback_path
 
 
-def update_orchestration_status(tasks_md: Path, member_id: str, status: str) -> bool:
+def update_orchestration_status(tasks_md: Path, member_id: str, status: PageStatus) -> bool:
     """Set *member_id*'s Status cell in the orchestration page table.
 
     The table is the one whose header row names both a ``Member`` and a
@@ -462,25 +381,25 @@ def update_orchestration_status(tasks_md: Path, member_id: str, status: str) -> 
         except (OSError, UnicodeError):
             return False
         lines = text.splitlines(keepends=True)
-        member_col = status_col = None
+        columns: tuple[int, int] | None = None
         in_table = False
         changed = False
         for index, line in enumerate(lines):
             stripped = line.strip()
             if not stripped.startswith("|"):
-                member_col = status_col = None
+                columns = None
                 in_table = False
                 continue
             cells = _split_row(stripped)
-            if member_col is None:
+            if columns is None:
                 lowered = [cell.strip().lower() for cell in cells]
                 if "member" in lowered and "status" in lowered:
-                    member_col = lowered.index("member")
-                    status_col = lowered.index("status")
+                    columns = (lowered.index("member"), lowered.index("status"))
                 continue
             if not in_table:
                 in_table = True  # separator row
                 continue
+            member_col, status_col = columns
             if len(cells) <= max(member_col, status_col):
                 continue
             if cells[member_col].strip().strip("`").strip() != member_id:
@@ -512,7 +431,7 @@ def _split_row(row: str) -> list[str]:
     return inner.split("|")
 
 
-def write_report(report_path: Path, feature_dir: Path, results: list[dict[str, Any]]) -> Path:
+def write_report(report_path: Path, feature_dir: Path, results: list[MemberResult]) -> Path:
     """Write the run's verification report (shown at the review gate)."""
     lines = [
         f"# Verification report — {feature_dir.name}",
@@ -521,15 +440,15 @@ def write_report(report_path: Path, feature_dir: Path, results: list[dict[str, A
         "|--------|----------|--------------|----------|---------------|",
     ]
     for result in results:
-        verification = result.get("verification") or {}
+        verification = result.get("verification")
         failed_checks = [
-            c["name"] for c in verification.get("commands", []) if c["status"] != "passed"
+            c["name"] for c in (verification["commands"] if verification else []) if c["status"] != "passed"
         ]
         lines.append(
             "| {repo} | {status} | {verification} | {attempts} | {failed} |".format(
                 repo=result["repo"],
                 status=result["status"],
-                verification=verification.get("status", "—"),
+                verification=verification["status"] if verification else "—",
                 attempts=result.get("attempts", 0),
                 failed=", ".join(failed_checks) or "—",
             )

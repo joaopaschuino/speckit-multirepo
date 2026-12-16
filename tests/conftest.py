@@ -1,9 +1,6 @@
 """Shared fixtures for the multirepo extension test suite.
 
-Run with the spec-kit checkout's virtualenv::
-
-    uv sync --extra test
-    .venv/bin/python -m pytest multirepo/tests
+Run with ``scripts/dev/check.sh test`` (see README → Development).
 """
 
 from __future__ import annotations
@@ -19,7 +16,7 @@ from typing import Any
 import pytest
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
-STEP_DIR = PACKAGE_ROOT / "step" / "multirepo-implement"
+STEP_DIR = PACKAGE_ROOT / "step" / "multirepo_implement"
 
 
 def load_step_package():

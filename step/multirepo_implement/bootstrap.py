@@ -181,6 +181,7 @@ def _clone(member: Member, root: Path) -> str | None:
             capture_output=True,
             text=True,
             start_new_session=True,
+            check=False,
         )
     except OSError as exc:
         return f"cannot run git: {exc}"
@@ -243,6 +244,7 @@ def _is_ignored(root: Path, rel: str, gitignore_text: str) -> bool:
             cwd=root,
             capture_output=True,
             text=True,
+            check=False,
         )
     except (OSError, UnsafeArgumentError):
         # Unsafe for git: fall back to plain .gitignore matching below.
@@ -277,6 +279,7 @@ def origin_url(path: Path) -> str | None:
             cwd=path,
             capture_output=True,
             text=True,
+            check=False,
         )
         if toplevel.returncode != 0 or Path(toplevel.stdout.strip()).resolve() != path.resolve():
             return None
@@ -288,6 +291,7 @@ def origin_url(path: Path) -> str | None:
             cwd=path,
             capture_output=True,
             text=True,
+            check=False,
         )
     except OSError:
         return None

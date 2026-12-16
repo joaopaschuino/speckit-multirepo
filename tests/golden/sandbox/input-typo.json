@@ -1,0 +1,19 @@
+{
+  "scenario": "input-typo",
+  "exercises": "strict settings: a mistyped input fails the step before any dispatch",
+  "command": "specify workflow run multirepo -i confirm=approve -i review=approve -i feature=specs/001-demo -i dry_run=ture",
+  "exit_code": 1,
+  "run_status": "failed",
+  "step": {
+    "status": "failed",
+    "error": "Multi-repo-implement step 'implement': 'dry_run' must be true or false, got 'ture' (from '{{ inputs.dry_run }}').",
+    "results": []
+  },
+  "orchestration_page": {
+    "s3": "pending",
+    "lambda": "pending"
+  },
+  "agent_calls": [],
+  "files": {},
+  "report_md": null
+}

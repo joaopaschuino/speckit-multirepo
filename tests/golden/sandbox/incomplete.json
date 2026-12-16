@@ -1,0 +1,64 @@
+{
+  "scenario": "incomplete",
+  "exercises": "checks pass but the agent left tasks open: the member is incomplete, not done",
+  "command": "specify workflow run multirepo -i confirm=approve -i review=approve -i feature=specs/001-demo",
+  "exit_code": 1,
+  "run_status": "failed",
+  "step": {
+    "status": "failed",
+    "error": "1 member dispatch(es) failed: s3 (1 task(s) still open).",
+    "waves": [
+      [
+        "s3"
+      ],
+      [
+        "lambda"
+      ]
+    ],
+    "failed": [
+      "s3"
+    ],
+    "missing": [],
+    "not_ready": [],
+    "stopped_after_wave": 0,
+    "verification": {
+      "s3": "incomplete"
+    },
+    "verification_summary": "incomplete: s3",
+    "results": [
+      {
+        "repo": "s3",
+        "status": "failed",
+        "attempts": 1,
+        "exit_code": 0,
+        "error": "checks passed but 1 task(s) are still open after 1 dispatch(es): T001 (tasks file: tasks/s3.md)",
+        "verification": {
+          "status": "incomplete",
+          "open_tasks": [
+            "T001"
+          ],
+          "checks": [
+            {
+              "name": "check",
+              "status": "passed",
+              "exit_code": 0,
+              "expected_exit": 0
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "orchestration_page": {
+    "s3": "incomplete",
+    "lambda": "pending"
+  },
+  "agent_calls": [
+    {
+      "member": "repo-s3",
+      "args": "-p /speckit-multirepo-implement tasks/s3.md <workspace>/central/specs/001-demo/governance/s3.md"
+    }
+  ],
+  "files": {},
+  "report_md": "# Verification report \u2014 001-demo\n\n| Member | Dispatch | Verification | Attempts | Failed checks |\n|--------|----------|--------------|----------|---------------|\n| s3 | failed | incomplete | 1 | \u2014 |\n"
+}

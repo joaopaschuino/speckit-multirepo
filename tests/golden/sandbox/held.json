@@ -1,0 +1,42 @@
+{
+  "scenario": "held",
+  "exercises": "ready: false holds a member back, together with its dependents",
+  "command": "specify workflow run multirepo -i confirm=approve -i review=approve -i feature=specs/001-demo",
+  "exit_code": 0,
+  "run_status": "completed",
+  "step": {
+    "status": "completed",
+    "error": null,
+    "waves": [],
+    "failed": [],
+    "missing": [],
+    "not_ready": [
+      "lambda",
+      "s3"
+    ],
+    "stopped_after_wave": null,
+    "verification": {},
+    "verification_summary": "no member was verified",
+    "results": [
+      {
+        "repo": "s3",
+        "status": "not-ready",
+        "exit_code": null,
+        "reason": "task file front matter sets 'ready: false'"
+      },
+      {
+        "repo": "lambda",
+        "status": "not-ready",
+        "exit_code": null,
+        "reason": "depends on not-ready member(s): s3"
+      }
+    ]
+  },
+  "orchestration_page": {
+    "s3": "pending",
+    "lambda": "pending"
+  },
+  "agent_calls": [],
+  "files": {},
+  "report_md": "# Verification report \u2014 001-demo\n\n| Member | Dispatch | Verification | Attempts | Failed checks |\n|--------|----------|--------------|----------|---------------|\n| s3 | not-ready | \u2014 | 0 | \u2014 |\n| lambda | not-ready | \u2014 | 0 | \u2014 |\n"
+}

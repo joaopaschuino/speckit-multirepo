@@ -1,0 +1,44 @@
+{
+  "scenario": "check",
+  "exercises": "multirepo-check: readiness report and waves, nothing dispatched",
+  "command": "specify workflow run multirepo-check -i feature=specs/001-demo",
+  "exit_code": 0,
+  "run_status": "completed",
+  "step": {
+    "status": "completed",
+    "error": null,
+    "waves": [
+      [
+        "s3"
+      ],
+      [
+        "lambda"
+      ]
+    ],
+    "failed": [],
+    "missing": [],
+    "not_ready": [],
+    "verification": {},
+    "verification_summary": "dry run: nothing dispatched or verified",
+    "results": [],
+    "members": [
+      {
+        "repo": "s3",
+        "status": "ready",
+        "participant": true
+      },
+      {
+        "repo": "lambda",
+        "status": "ready",
+        "participant": true
+      }
+    ]
+  },
+  "orchestration_page": {
+    "s3": "pending",
+    "lambda": "pending"
+  },
+  "agent_calls": [],
+  "files": {},
+  "report_md": null
+}

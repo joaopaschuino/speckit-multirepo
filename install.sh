@@ -162,7 +162,7 @@ if [ "$mode" = "dev" ]; then
   "$SPECIFY_BIN" extension add "$src" --dev --force
   require_installed "$(ext_version "$src/extension.yml")"
   if [ "$role" = "central" ]; then
-    "$SPECIFY_BIN" workflow step add multirepo-implement --dev "$src/step/multirepo-implement" --force
+    "$SPECIFY_BIN" workflow step add multirepo-implement --dev "$src/step/multirepo_implement" --force
     "$SPECIFY_BIN" workflow add "$src/workflow/multirepo" --dev
     "$SPECIFY_BIN" workflow add "$src/workflow/multirepo-check" --dev
     "$SPECIFY_BIN" workflow add "$src/workflow/multirepo-bootstrap" --dev

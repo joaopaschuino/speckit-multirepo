@@ -23,6 +23,7 @@ Configuration (all fields optional)::
       bootstrap: false                  # clone absent members from their url instead
       missing: error                    # error | skip for locally-absent members
       verify_retries: 0                 # re-dispatches after a failed verification
+      model: ""                         # model for every dispatched agent (default: the integration's)
 
 **Objective verification.** After a member's dispatch, the commands listed in
 the ``## Verification`` section of its task file run in the member repository
@@ -91,13 +92,13 @@ once before any dispatch and restored in a ``finally`` block.
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 import threading
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 from specify_cli.workflows.base import StepBase, StepContext, StepResult, StepStatus
 from specify_cli.workflows.expressions import evaluate_expression
@@ -112,23 +113,27 @@ from .workspace import (
     workspace_waves,
 )
 from .bootstrap import BootstrapError, bootstrap_workspace, origin_url
+from .contract import (
+    MemberEntry,
+    MemberResult,
+    PageStatus,
+    Readiness,
+    ReadinessStatus,
+    VerificationOutcome,
+    VerificationStatus,
+)
+from .settings import SETTINGS, SettingError, is_expression
+from .tasks import all_tasks_done, has_task_checkboxes, is_marked_ready, open_task_ids
 from .validation import UnsafeArgumentError, validate_command_name, validate_model_name
 from .verification import (
     VERIFICATION_DIR,
-    has_task_checkboxes,
-    is_marked_ready,
     kill_process_tree,
     parse_verification,
     run_verification,
-    task_lines,
     update_orchestration_status,
     write_feedback,
     write_report,
 )
-
-DEFAULT_COMMAND = "speckit.multirepo.implement"
-
-_CHECKBOX_RE = re.compile(r"^\s*[-*]\s+\[(?P<mark>[ xX])\]", re.MULTILINE)
 
 #: Workspace-layer constitution, relative to the central project root.
 WORKSPACE_CONSTITUTION_RELPATH = Path(".specify") / "memory" / "constitution.md"
@@ -154,29 +159,13 @@ _LAYER_LABELS = {
 
 _ABSENT_LAYER = "_Not present — nothing defined at this layer._"
 
-_KNOWN_CONFIG_KEYS = {
-    "id",
-    "type",
-    "feature",
-    "repos",
-    "command",
-    "max_concurrency",
-    "dispatch_timeout",
-    "skip_completed",
-    "persist_feature",
-    "stop_on_failure",
-    "dry_run",
-    "bootstrap",
-    "missing",
-    "model",
-    "verify_retries",
-}
+_KNOWN_CONFIG_KEYS = {"id", "type", *SETTINGS}
 
 #: Statuses that mean "this teammate's machine lacks the member locally".
-_LOCALLY_MISSING_STATUSES = ("not-cloned", "not-initialized")
+_LOCALLY_MISSING_STATUSES: tuple[ReadinessStatus, ...] = ("not-cloned", "not-initialized")
 
 #: Statuses that mean the workspace configuration itself is wrong.
-_CONFIG_ERROR_STATUSES = (
+_CONFIG_ERROR_STATUSES: tuple[ReadinessStatus, ...] = (
     "no-integration",
     "unknown-integration",
     "no-dispatch",
@@ -202,93 +191,36 @@ class MultiRepoImplementStep(StepBase):
                 f"{sorted(unknown)}. Allowed: {sorted(_KNOWN_CONFIG_KEYS - {'id', 'type'})}."
             )
 
-        errors.extend(self._validate_string(config, "feature"))
-        errors.extend(self._validate_string(config, "command"))
-        errors.extend(self._validate_string(config, "model"))
+        for field, parse in SETTINGS.items():
+            value = config.get(field)
+            if is_expression(value):
+                continue
+            try:
+                parse(value)
+            except SettingError as exc:
+                errors.append(f"Multi-repo-implement step {step_id}: '{field}' {exc}.")
+
         for field, validator in (("command", validate_command_name), ("model", validate_model_name)):
             value = config.get(field)
-            if isinstance(value, str) and value.strip() and "{{" not in value:
+            if isinstance(value, str) and value.strip() and not is_expression(value):
                 try:
                     validator(value.strip())
                 except UnsafeArgumentError as exc:
                     errors.append(f"Multi-repo-implement step {step_id}: {exc}.")
 
-        repos = config.get("repos")
-        if repos is not None and (
-            not isinstance(repos, list)
-            or not all(isinstance(item, str) and item.strip() for item in repos)
-        ):
-            errors.append(
-                f"Multi-repo-implement step {step_id}: 'repos' must be a list "
-                "of member ids."
-            )
-
-        for field in ("max_concurrency", "dispatch_timeout"):
-            value = config.get(field)
-            if value is None or (isinstance(value, str) and "{{" in value):
-                continue
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, (int, float))
-                or value <= 0
-            ):
-                errors.append(
-                    f"Multi-repo-implement step {step_id}: '{field}' must be "
-                    f"a positive number, got {value!r}."
-                )
-
-        for field in ("skip_completed", "persist_feature", "stop_on_failure"):
-            value = config.get(field)
-            if value is not None and not isinstance(value, bool):
-                errors.append(
-                    f"Multi-repo-implement step {step_id}: '{field}' must be "
-                    f"true or false, got {value!r}."
-                )
-
-        retries = config.get("verify_retries")
-        if retries is not None and not (
-            (isinstance(retries, str) and "{{" in retries)
-            or (isinstance(retries, int) and not isinstance(retries, bool) and retries >= 0)
-        ):
-            errors.append(
-                f"Multi-repo-implement step {step_id}: 'verify_retries' must be "
-                f"a non-negative integer, got {retries!r}."
-            )
-
-        missing_value = config.get("missing")
-        if missing_value is not None and (
-            not isinstance(missing_value, str)
-            or ("{{" not in missing_value and missing_value not in ("error", "skip"))
-        ):
-            errors.append(
-                f"Multi-repo-implement step {step_id}: 'missing' must be "
-                f"'error' or 'skip', got {missing_value!r}."
-            )
-
-        for field in ("dry_run", "bootstrap"):
-            value = config.get(field)
-            if value is not None and not isinstance(value, (bool, str)):
-                errors.append(
-                    f"Multi-repo-implement step {step_id}: '{field}' must be "
-                    f"true or false, got {value!r}."
-                )
-
         return errors
-
-    @staticmethod
-    def _validate_string(config: dict[str, Any], field: str) -> list[str]:
-        value = config.get(field)
-        if value is not None and not isinstance(value, str):
-            return [
-                f"Multi-repo-implement step {repr(config.get('id', '?'))}: "
-                f"'{field}' must be a string, got {type(value).__name__}."
-            ]
-        return []
 
     # -- execution ----------------------------------------------------------
 
     def execute(self, config: dict[str, Any], context: StepContext) -> StepResult:
-        settings = self._resolve_settings(config, context)
+        try:
+            settings = self._resolve_settings(config, context)
+        except SettingError as exc:
+            return StepResult(
+                status=StepStatus.FAILED,
+                output={},
+                error=f"Multi-repo-implement step {config.get('id', '?')!r}: {exc}.",
+            )
 
         output: dict[str, Any] = {"command": settings["command"]}
 
@@ -375,7 +307,7 @@ class MultiRepoImplementStep(StepBase):
         output["members"] = []
         for member in classify_scope:
             classified = report[member.id]
-            entry: dict[str, Any] = {
+            entry: MemberEntry = {
                 "repo": member.id,
                 "path": str(member.path),
                 "tasks_file": member.tasks_file,
@@ -418,7 +350,7 @@ class MultiRepoImplementStep(StepBase):
         ]
 
         # 5. Dry run: report readiness and waves, dispatch nothing.
-        if settings["dry_run"]:
+        if settings["dry_run"] or feature_dir is None:
             ready_ids = [
                 member.id
                 for member in participants
@@ -473,7 +405,7 @@ class MultiRepoImplementStep(StepBase):
         output["not_ready"] = sorted(held)
 
         # 7. Dispatch, wave by wave, with the feature axis exported.
-        results: list[dict[str, Any]] = []
+        results: list[MemberResult] = []
         failed: list[str] = []
         stopped_after_wave: int | None = None
         env_token = self._apply_feature_env(feature_dir, settings["persist_feature"])
@@ -508,7 +440,7 @@ class MultiRepoImplementStep(StepBase):
                     "constitution": str(member.constitution) if member.constitution else None,
                     "governance": None,
                     "status": "missing",
-                    "reason": report[member.id]["reason"],
+                    "reason": report[member.id]["reason"] or "",
                     "exit_code": None,
                 }
             )
@@ -531,9 +463,7 @@ class MultiRepoImplementStep(StepBase):
         output["results"] = results
         output["failed"] = failed
         output["stopped_after_wave"] = stopped_after_wave
-        verification = {
-            r["repo"]: r["verification"]["status"] for r in results if r.get("verification")
-        }
+        verification = {r["repo"]: v["status"] for r in results if (v := r.get("verification"))}
         output["verification"] = verification
         output["verification_summary"] = self._verification_summary(verification)
         try:
@@ -571,62 +501,20 @@ class MultiRepoImplementStep(StepBase):
 
     @staticmethod
     def _resolve_settings(config: dict[str, Any], context: StepContext) -> dict[str, Any]:
-        def resolve(value: Any) -> Any:
-            if isinstance(value, str) and "{{" in value:
-                return evaluate_expression(value, context)
-            return value
-
-        def resolve_bool(value: Any, default: bool) -> bool:
-            resolved = resolve(value) if value is not None else None
-            if isinstance(resolved, str):
-                return resolved.strip().lower() in ("true", "1", "yes")
-            if resolved is None:
-                return default
-            return bool(resolved)
-
-        def resolve_int(value: Any, default: int) -> int:
-            resolved = resolve(value) if value is not None else None
+        """Evaluate expressions and parse every setting; raise on any bad value."""
+        settings: dict[str, Any] = {}
+        errors: list[str] = []
+        for field, parse in SETTINGS.items():
+            raw = config.get(field)
+            value = evaluate_expression(raw, context) if is_expression(raw) else raw
             try:
-                coerced = int(resolved)  # type: ignore[arg-type]
-            except (TypeError, ValueError):
-                return default
-            return coerced if coerced > 0 else default
-
-        def resolve_non_negative(value: Any) -> int:
-            resolved = resolve(value) if value is not None else None
-            try:
-                coerced = int(resolved)  # type: ignore[arg-type]
-            except (TypeError, ValueError):
-                return 0
-            return max(coerced, 0)
-
-        repos = resolve(config.get("repos"))
-        if isinstance(repos, str) and repos.strip():
-            # Tolerate a comma-separated expression result.
-            repos = [item.strip() for item in repos.split(",") if item.strip()]
-        if not isinstance(repos, list):
-            repos = None
-
-        missing_raw = resolve(config.get("missing"))
-        missing = str(missing_raw).strip().lower() if missing_raw is not None else ""
-        if missing not in ("error", "skip"):
-            missing = "error"
-
-        return {
-            "feature": str(resolve(config.get("feature")) or "").strip() or None,
-            "repos": repos,
-            "command": str(resolve(config.get("command")) or "").strip() or DEFAULT_COMMAND,
-            "model": str(resolve(config.get("model")) or "").strip() or None,
-            "max_concurrency": resolve_int(config.get("max_concurrency"), 1),
-            "dispatch_timeout": resolve_int(config.get("dispatch_timeout"), 3600),
-            "verify_retries": resolve_non_negative(config.get("verify_retries")),
-            "skip_completed": resolve_bool(config.get("skip_completed"), True),
-            "persist_feature": resolve_bool(config.get("persist_feature"), False),
-            "stop_on_failure": resolve_bool(config.get("stop_on_failure"), True),
-            "dry_run": resolve_bool(config.get("dry_run"), False),
-            "bootstrap": resolve_bool(config.get("bootstrap"), False),
-            "missing": missing,
-        }
+                settings[field] = parse(value)
+            except SettingError as exc:
+                source = f" (from {raw!r})" if is_expression(raw) else ""
+                errors.append(f"'{field}' {exc}{source}")
+        if errors:
+            raise SettingError("; ".join(errors))
+        return settings
 
     @staticmethod
     def _read_tasks(tasks_path: Path) -> str:
@@ -670,7 +558,7 @@ class MultiRepoImplementStep(StepBase):
         return held
 
     @staticmethod
-    def _verification_summary(verification: dict[str, str]) -> str:
+    def _verification_summary(verification: dict[str, VerificationStatus]) -> str:
         if not verification:
             return "no member was verified"
         groups: dict[str, list[str]] = {}
@@ -683,15 +571,15 @@ class MultiRepoImplementStep(StepBase):
         )
 
     @staticmethod
-    def _failure_label(result: dict[str, Any]) -> str:
+    def _failure_label(result: MemberResult) -> str:
         if result.get("timed_out"):
             return "timed out"
-        verification = result.get("verification") or {}
-        if verification.get("status") == "failed":
-            failing = [c["name"] for c in verification.get("commands", []) if c["status"] != "passed"]
+        verification = result.get("verification")
+        if verification is not None and verification["status"] == "failed":
+            failing = [c["name"] for c in verification["commands"] if c["status"] != "passed"]
             return f"verification failed: {', '.join(failing)}"
-        if verification.get("status") == "incomplete":
-            return f"{len(verification.get('open_tasks') or [])} task(s) still open"
+        if verification is not None and verification["status"] == "incomplete":
+            return f"{len(verification.get('open_tasks', []))} task(s) still open"
         return f"exit {result['exit_code']}"
 
     @staticmethod
@@ -715,7 +603,7 @@ class MultiRepoImplementStep(StepBase):
         members: list[Member],
         workspace_root: Path,
         verify_only: set[str] | frozenset[str] = frozenset(),
-    ) -> dict[str, dict[str, Any]]:
+    ) -> dict[str, Readiness]:
         """Classify each member's dispatch readiness.
 
         Returns ``{member_id: {"status", "integration", "reason"}}`` with
@@ -732,18 +620,17 @@ class MultiRepoImplementStep(StepBase):
         )
         from specify_cli.integrations import get_integration
 
-        report: dict[str, dict[str, Any]] = {}
+        report: dict[str, Readiness] = {}
         for member in members:
-            entry: dict[str, Any] = {"status": "ready", "integration": None, "reason": None}
+            entry: Readiness = {"status": "ready", "integration": None, "reason": None}
 
             if not member.path.is_dir():
                 entry["status"] = "not-cloned"
-                entry["reason"] = f"member path not found: {member.path}"
-                if member.url:
-                    entry["reason"] += (
-                        f"; clone it from {member.url} with 'specify workflow "
-                        "run multirepo-bootstrap'"
-                    )
+                entry["reason"] = f"member path not found: {member.path}" + (
+                    f"; clone it from {member.url} with 'specify workflow run multirepo-bootstrap'"
+                    if member.url
+                    else ""
+                )
                 report[member.id] = entry
                 continue
             if member.id in verify_only:
@@ -812,10 +699,10 @@ class MultiRepoImplementStep(StepBase):
         wave_index: int,
         settings: dict[str, Any],
         feature_dir: Path,
-        integration_keys: dict[str, str],
+        integration_keys: dict[str, str | None],
         workspace_root: Path,
         verify_only: set[str],
-    ) -> list[tuple[Member, dict[str, Any]]]:
+    ) -> list[tuple[Member, MemberResult]]:
         concurrency = settings["max_concurrency"]
         if concurrency > 1 and len(wave_members) > 1:
             with ThreadPoolExecutor(max_workers=min(concurrency, len(wave_members))) as pool:
@@ -858,14 +745,14 @@ class MultiRepoImplementStep(StepBase):
         wave_index: int,
         settings: dict[str, Any],
         feature_dir: Path,
-        integration_keys: dict[str, str],
+        integration_keys: dict[str, str | None],
         workspace_root: Path,
         verify_only: set[str],
-    ) -> dict[str, Any]:
+    ) -> MemberResult:
         from specify_cli.integrations import get_integration
 
         key = integration_keys.get(member.id) or ""
-        result: dict[str, Any] = {
+        result: MemberResult = {
             "repo": member.id,
             "wave": wave_index,
             "tasks_file": member.tasks_file,
@@ -885,10 +772,10 @@ class MultiRepoImplementStep(StepBase):
         feedback_path = verification_dir / f"{member.id}.feedback.md"
         runs = 0
 
-        def set_status(status: str) -> None:
+        def set_status(status: PageStatus) -> None:
             update_orchestration_status(orchestration_page, member.id, status)
 
-        def verify(label: str) -> dict[str, Any]:
+        def verify(label: str) -> VerificationOutcome:
             nonlocal runs
             runs += 1
             outcome = run_verification(
@@ -904,7 +791,7 @@ class MultiRepoImplementStep(StepBase):
             result["verification"] = outcome
             return outcome
 
-        def not_verified(reason: str) -> dict[str, Any]:
+        def not_verified(reason: str) -> VerificationOutcome:
             return {"status": "skipped", "reason": reason, "commands": []}
 
         if commands:
@@ -1007,8 +894,8 @@ class MultiRepoImplementStep(StepBase):
             )
 
         result["status"] = "failed"
-        open_tasks = result["verification"].get("open_tasks") or []
-        if result["verification"]["status"] == "incomplete":
+        open_tasks = outcome.get("open_tasks", [])
+        if outcome["status"] == "incomplete":
             result["error"] = (
                 f"checks passed but {len(open_tasks)} task(s) are still open after "
                 f"{result['attempts']} dispatch(es): {', '.join(open_tasks[:5])}"
@@ -1016,7 +903,7 @@ class MultiRepoImplementStep(StepBase):
             )
             set_status("incomplete")
             return result
-        failing = [c["name"] for c in result["verification"]["commands"] if c["status"] != "passed"]
+        failing = [c["name"] for c in outcome["commands"] if c["status"] != "passed"]
         result["error"] = (
             f"verification failed after {result['attempts']} dispatch(es): "
             f"{', '.join(failing)} (log: {log_path})"
@@ -1030,7 +917,7 @@ class MultiRepoImplementStep(StepBase):
         settings: dict[str, Any],
         member: Member,
         args: str,
-        result: dict[str, Any],
+        result: MemberResult,
     ) -> bool:
         """Dispatch the member's agent once; record exit code/error in *result*."""
         # Sequential waves stream agent output live; parallel waves capture
@@ -1082,11 +969,7 @@ class MultiRepoImplementStep(StepBase):
             text = tasks_path.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
             return []
-        return [
-            line.strip()[len("- [ ]"):].strip().split(" ", 1)[0]
-            for line in task_lines(text)
-            if re.match(r"^\s*[-*]\s+\[ \]", line)
-        ]
+        return open_task_ids(text)
 
     @staticmethod
     def _tasks_completed(tasks_path: Path) -> bool:
@@ -1095,8 +978,7 @@ class MultiRepoImplementStep(StepBase):
             text = tasks_path.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
             return False
-        marks = [m.group("mark") for m in map(_CHECKBOX_RE.match, task_lines(text)) if m]
-        return bool(marks) and all(mark != " " for mark in marks)
+        return all_tasks_done(text)
 
     @staticmethod
     def _apply_feature_env(feature_dir: Path, persist_feature: bool) -> dict[str, str | None]:
@@ -1146,11 +1028,11 @@ def streaming_watchdog(timeout: float | None) -> Iterator[None]:
             return run_with_watchdog(*popenargs, timeout=timeout, **kwargs)
         return original(*popenargs, **kwargs)
 
-    subprocess.run = guarded_run  # type: ignore[assignment]
+    subprocess.run = guarded_run
     try:
         yield
     finally:
-        subprocess.run = original  # type: ignore[assignment]
+        subprocess.run = original
 
 
 def run_with_watchdog(

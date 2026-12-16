@@ -1,0 +1,57 @@
+{
+  "scenario": "timeout",
+  "exercises": "dispatch_timeout: the watchdog kills the hung agent and its children",
+  "command": "specify workflow run multirepo -i confirm=approve -i review=approve -i feature=specs/001-demo -i dispatch_timeout=2",
+  "exit_code": 1,
+  "run_status": "failed",
+  "step": {
+    "status": "failed",
+    "error": "1 member dispatch(es) failed: s3 (timed out).",
+    "waves": [
+      [
+        "s3"
+      ],
+      [
+        "lambda"
+      ]
+    ],
+    "failed": [
+      "s3"
+    ],
+    "missing": [],
+    "not_ready": [],
+    "stopped_after_wave": 0,
+    "verification": {
+      "s3": "skipped"
+    },
+    "verification_summary": "skipped: s3",
+    "results": [
+      {
+        "repo": "s3",
+        "status": "failed",
+        "attempts": 1,
+        "exit_code": null,
+        "timed_out": true,
+        "error": "dispatch timed out after 2s (dispatch_timeout)",
+        "verification": {
+          "status": "skipped",
+          "checks": []
+        }
+      }
+    ]
+  },
+  "orchestration_page": {
+    "s3": "failed",
+    "lambda": "pending"
+  },
+  "agent_calls": [
+    {
+      "member": "repo-s3",
+      "args": "-p /speckit-multirepo-implement tasks/s3.md <workspace>/central/specs/001-demo/governance/s3.md"
+    }
+  ],
+  "files": {
+    "repo-s3/late-write": false
+  },
+  "report_md": "# Verification report \u2014 001-demo\n\n| Member | Dispatch | Verification | Attempts | Failed checks |\n|--------|----------|--------------|----------|---------------|\n| s3 | failed | skipped | 1 | \u2014 |\n"
+}

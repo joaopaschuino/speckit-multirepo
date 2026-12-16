@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import os
-import stat
 from pathlib import Path
 
 import pytest
@@ -37,36 +36,7 @@ def fake_agent(tmp_path, monkeypatch):
     background child that writes ``late-write`` after 4s, then hang.
     """
     log = tmp_path / "agent-log.jsonl"
-    script = tmp_path / "fake-agent.sh"
-    script.write_text(
-        "#!/bin/sh\n"
-        "log=\"${FAKE_AGENT_LOG:?}\"\n"
-        "{\n"
-        "  printf 'cwd=%s\\n' \"$(pwd)\"\n"
-        "  printf 'args=%s\\n' \"$*\"\n"
-        "  printf 'feature=%s\\n' \"${SPECIFY_FEATURE_DIRECTORY:-}\"\n"
-        "  printf 'no_persist=%s\\n' \"${SPECIFY_FEATURE_NO_PERSIST:-}\"\n"
-        "  printf -- '---\\n'\n"
-        "} >> \"$log\"\n"
-        "case \"$*\" in *feedback.md*)\n"
-        "  if [ -f fix-on-feedback ]; then : > fixed; fi ;;\n"
-        "esac\n"
-        "if [ -f hang-agent ]; then\n"
-        "  ( sleep 4; : > late-write ) &\n"
-        "  sleep 30\n"
-        "fi\n"
-        "if [ -f fail-agent ]; then\n"
-        "  exit 1\n"
-        "fi\n"
-        "tf=$(printf '%s' \"$*\" | grep -o 'tasks/[A-Za-z0-9_.-]*[.]md' | head -n 1)\n"
-        "f=\"${SPECIFY_FEATURE_DIRECTORY:-}/$tf\"\n"
-        "if [ -n \"$tf\" ] && [ -f \"$f\" ] && [ ! -f leave-open ]; then\n"
-        "  sed 's/^\\([[:space:]]*[-*][[:space:]]*\\)\\[ \\]/\\1[X]/' \"$f\" > \"$f.tmp\" && mv \"$f.tmp\" \"$f\"\n"
-        "fi\n"
-        "exit 0\n",
-        encoding="utf-8",
-    )
-    script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    script = PACKAGE_ROOT / "tests" / "fixtures" / "fake-agent.sh"
     monkeypatch.setenv("SPECKIT_INTEGRATION_CLAUDE_EXECUTABLE", str(script))
     monkeypatch.setenv("FAKE_AGENT_LOG", str(log))
     return log
@@ -129,7 +99,7 @@ def read_run_state(central: Path) -> dict:
 def install_components():
     """Install the step and the workflows through the real CLI."""
     result = invoke_specify(
-        ["workflow", "step", "add", "multirepo-implement", "--dev", str(PACKAGE_ROOT / "step" / "multirepo-implement")]
+        ["workflow", "step", "add", "multirepo-implement", "--dev", str(PACKAGE_ROOT / "step" / "multirepo_implement")]
     )
     assert result.exit_code == 0, result.output
     for name in ("multirepo", "multirepo-check", "multirepo-bootstrap"):
@@ -232,6 +202,32 @@ def test_multirepo_check_reports_without_dispatch(central):
     assert members["s3"]["integration"] == "claude"
     assert members["s3"]["constitution"].endswith("constitutions/s3.md")
     assert members["lambda"]["status"] == "ready"
+
+
+def test_mistyped_dry_run_input_fails_without_dispatch(central):
+    """A typo in a workflow input never falls back to a real dispatch."""
+    root, feature, _lambda_repo = central
+    install_components()
+
+    result = invoke_specify(
+        [
+            "workflow", "run", "multirepo",
+            "-i", "confirm=approve",
+            "-i", "review=approve",
+            "-i", "dry_run=ture",
+            "-i", f"feature={feature.relative_to(root).as_posix()}",
+        ]
+    )
+    # No agent was executed.
+    agent_log = Path(os.environ["FAKE_AGENT_LOG"])
+    assert not agent_log.exists(), agent_log.read_text(encoding="utf-8")
+    assert result.exit_code != 0, result.output
+
+    state = read_run_state(root)
+    implement = state["step_results"]["implement"]
+    assert implement["status"] == "failed"
+    assert "'dry_run' must be true or false, got 'ture'" in implement["error"]
+    assert "{{ inputs.dry_run }}" in implement["error"]
 
 
 def test_missing_skip_dispatches_ready_members(central):

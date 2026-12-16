@@ -1,0 +1,101 @@
+{
+  "scenario": "verify-only",
+  "exercises": "a contract-check member runs only its checks, after its producer; no agent",
+  "command": "specify workflow run multirepo -i confirm=approve -i review=approve -i feature=specs/001-demo",
+  "exit_code": 0,
+  "run_status": "completed",
+  "step": {
+    "status": "completed",
+    "error": null,
+    "waves": [
+      [
+        "s3"
+      ],
+      [
+        "contract-check",
+        "lambda"
+      ]
+    ],
+    "failed": [],
+    "missing": [],
+    "not_ready": [],
+    "stopped_after_wave": null,
+    "verification": {
+      "s3": "verified",
+      "lambda": "verified",
+      "contract-check": "verified"
+    },
+    "verification_summary": "verified: s3, lambda, contract-check",
+    "results": [
+      {
+        "repo": "s3",
+        "status": "completed",
+        "attempts": 1,
+        "exit_code": 0,
+        "verification": {
+          "status": "verified",
+          "checks": [
+            {
+              "name": "check",
+              "status": "passed",
+              "exit_code": 0,
+              "expected_exit": 0
+            }
+          ]
+        }
+      },
+      {
+        "repo": "lambda",
+        "status": "completed",
+        "attempts": 1,
+        "exit_code": 0,
+        "verification": {
+          "status": "verified",
+          "checks": [
+            {
+              "name": "check",
+              "status": "passed",
+              "exit_code": 0,
+              "expected_exit": 0
+            }
+          ]
+        }
+      },
+      {
+        "repo": "contract-check",
+        "status": "completed",
+        "attempts": 0,
+        "exit_code": null,
+        "mode": "verify-only",
+        "verification": {
+          "status": "verified",
+          "checks": [
+            {
+              "name": "spec",
+              "status": "passed",
+              "exit_code": 0,
+              "expected_exit": 0
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "orchestration_page": {
+    "s3": "verified",
+    "lambda": "verified",
+    "contract-check": "verified"
+  },
+  "agent_calls": [
+    {
+      "member": "repo-s3",
+      "args": "-p /speckit-multirepo-implement tasks/s3.md <workspace>/central/specs/001-demo/governance/s3.md"
+    },
+    {
+      "member": "repo-lambda",
+      "args": "-p /speckit-multirepo-implement tasks/lambda.md <workspace>/central/specs/001-demo/governance/lambda.md"
+    }
+  ],
+  "files": {},
+  "report_md": "# Verification report \u2014 001-demo\n\n| Member | Dispatch | Verification | Attempts | Failed checks |\n|--------|----------|--------------|----------|---------------|\n| s3 | completed | verified | 1 | \u2014 |\n| lambda | completed | verified | 1 | \u2014 |\n| contract-check | completed | verified | 0 | \u2014 |\n"
+}

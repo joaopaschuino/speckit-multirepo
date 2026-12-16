@@ -1,0 +1,84 @@
+{
+  "scenario": "verify-retry",
+  "exercises": "verify_retries: a failed check re-dispatches the agent with a feedback file",
+  "command": "specify workflow run multirepo -i confirm=approve -i review=approve -i feature=specs/001-demo -i verify_retries=1",
+  "exit_code": 0,
+  "run_status": "completed",
+  "step": {
+    "status": "completed",
+    "error": null,
+    "waves": [
+      [
+        "s3"
+      ],
+      [
+        "lambda"
+      ]
+    ],
+    "failed": [],
+    "missing": [],
+    "not_ready": [],
+    "stopped_after_wave": null,
+    "verification": {
+      "s3": "verified",
+      "lambda": "verified"
+    },
+    "verification_summary": "verified: s3, lambda",
+    "results": [
+      {
+        "repo": "s3",
+        "status": "completed",
+        "attempts": 1,
+        "exit_code": 0,
+        "verification": {
+          "status": "verified",
+          "checks": [
+            {
+              "name": "check",
+              "status": "passed",
+              "exit_code": 0,
+              "expected_exit": 0
+            }
+          ]
+        }
+      },
+      {
+        "repo": "lambda",
+        "status": "completed",
+        "attempts": 2,
+        "exit_code": 0,
+        "verification": {
+          "status": "verified",
+          "checks": [
+            {
+              "name": "fixed",
+              "status": "passed",
+              "exit_code": 0,
+              "expected_exit": 0
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "orchestration_page": {
+    "s3": "verified",
+    "lambda": "verified"
+  },
+  "agent_calls": [
+    {
+      "member": "repo-s3",
+      "args": "-p /speckit-multirepo-implement tasks/s3.md <workspace>/central/specs/001-demo/governance/s3.md"
+    },
+    {
+      "member": "repo-lambda",
+      "args": "-p /speckit-multirepo-implement tasks/lambda.md <workspace>/central/specs/001-demo/governance/lambda.md"
+    },
+    {
+      "member": "repo-lambda",
+      "args": "-p /speckit-multirepo-implement tasks/lambda.md <workspace>/central/specs/001-demo/governance/lambda.md <workspace>/central/specs/001-demo/verification/lambda.feedback.md"
+    }
+  ],
+  "files": {},
+  "report_md": "# Verification report \u2014 001-demo\n\n| Member | Dispatch | Verification | Attempts | Failed checks |\n|--------|----------|--------------|----------|---------------|\n| s3 | completed | verified | 1 | \u2014 |\n| lambda | completed | verified | 2 | \u2014 |\n"
+}

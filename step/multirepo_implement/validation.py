@@ -15,8 +15,8 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Iterable, Sequence
 from pathlib import Path, PurePath
-from typing import Iterable, Sequence
 
 #: ``<scheme>://`` forms accepted as a git clone source. Anything else
 #: (``git://``, ``ext::``, ``fd::`` and other remote helpers) is rejected.

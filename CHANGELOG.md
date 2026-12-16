@@ -5,7 +5,47 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.1] - 2026-12-01
+## [Unreleased]
+
+Versions 1.0.1 and 1.1.0 were prepared but never published; their changes
+ship in this release.
+
+### Added
+
+- Beta prereleases: every push to `develop` that passes CI publishes
+  `vX.Y.Z-beta.N` (install with `install.sh ... --release vX.Y.Z-beta.N`); the
+  five most recent are kept.
+
+### Changed
+
+- Static validation uses the same parsers: literal strings are checked too
+  (`dry_run: "ture"` is now rejected up front), and `max_concurrency`,
+  `dispatch_timeout` and `verify_retries` must be integers (`1.5` is rejected
+  instead of being truncated).
+- The step's source directory is now `step/multirepo_implement` (a valid
+  Python package name, so linters and type checkers can analyze it). The step
+  type, its installed directory (`.specify/workflows/steps/multirepo-implement`)
+  and the release asset (`step-multirepo-implement-<tag>.zip`) are unchanged;
+  only manual `--dev` installs from a clone use the new path.
+
+### Fixed
+
+- A step setting whose `{{ … }}` expression resolved to an unrecognized value
+  silently fell back to its default: `-i dry_run=ture` dispatched every member
+  for real, `missing=skpi` ran as `error`, `dispatch_timeout=abc` as `3600`,
+  `verify_retries=-1` as `0`. Every setting now goes through one strict parser
+  (`step/multirepo_implement/settings.py`), and an unparseable value fails the
+  step before any dispatch, naming the setting, the value and its expression.
+- An open task written with extra spacing after the bullet (`-  [ ] T002`)
+  was reported as `]` in the `incomplete` error and the retry feedback. Task
+  files are now read through a single grammar
+  (`step/multirepo_implement/tasks.py`), covered by property-based tests.
+- The README's step reference omitted the `model` and `bootstrap` settings,
+  the `incomplete` verification status, and the `command`, `workspace`,
+  `stopped_after_wave` and `dry_run` output keys. Statuses and per-member
+  result shapes are now typed (`step/multirepo_implement/contract.py`), and
+  tests fail when the README, the step docstring or the orchestrate command
+  drift from them.
 
 ### Security
 
@@ -14,7 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `subprocess.run`, so `sys.argv` no longer reaches a subprocess sink. Arguments
   and exit codes are unchanged.
 - Input validation before every subprocess call (CWE-78), centralized in
-  `step/multirepo-implement/validation.py`:
+  `step/multirepo_implement/validation.py`:
   - bootstrap: a member `url` must be `https://`, `http://`, `ssh://`,
     `file://`, scp-like `[user@]host:path` or a local path; a leading `-`
     (git option injection), other schemes and remote helpers (`ext::`) are
@@ -39,7 +79,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Upgrade
 
 - Re-run the same `install.sh` command you used originally on the central
-  repository and on each member (`--release v1.0.1`). Manifests and
+  repository and on each member (`--release v1.2.0`). Manifests and
   configuration stay valid; a manifest member whose `url` or `path` was
   accepted before but is now rejected by the new validation fails with a
   `refusing to clone:` error instead of being cloned.

@@ -59,7 +59,7 @@ repos initialized with `specify init --integration <agent>`.
 Upgrade with `specify self upgrade` (uv-tool and pipx installs are upgraded
 automatically; `--dry-run` previews first). On Spec Kit 1.0.x, the
 extension and workflows still install, but the step has to be copied by
-hand: `cp -R step/multirepo-implement <central>/.specify/workflows/steps/`.
+hand: `cp -R step/multirepo_implement <central>/.specify/workflows/steps/multirepo-implement`.
 
 ### From a GitHub release (no clone needed)
 
@@ -67,20 +67,20 @@ In each **member repository**:
 
 ```sh
 specify extension add multirepo --from \
-  https://github.com/joaopaschuino/speckit-multirepo/archive/refs/tags/v1.0.1.zip
+  https://github.com/joaopaschuino/speckit-multirepo/archive/refs/tags/v1.0.0.zip
 ```
 
 In the **central specs repository**, the two commands above plus:
 
 ```sh
 specify workflow step add multirepo-implement --from \
-  https://github.com/joaopaschuino/speckit-multirepo/releases/download/v1.0.1/step-multirepo-implement-v1.0.1.zip
+  https://github.com/joaopaschuino/speckit-multirepo/releases/download/v1.0.0/step-multirepo-implement-v1.0.0.zip
 specify workflow add multirepo --from \
-  https://raw.githubusercontent.com/joaopaschuino/speckit-multirepo/v1.0.1/workflow/multirepo/workflow.yml
+  https://raw.githubusercontent.com/joaopaschuino/speckit-multirepo/v1.0.0/workflow/multirepo/workflow.yml
 specify workflow add multirepo-check --from \
-  https://raw.githubusercontent.com/joaopaschuino/speckit-multirepo/v1.0.1/workflow/multirepo-check/workflow.yml
+  https://raw.githubusercontent.com/joaopaschuino/speckit-multirepo/v1.0.0/workflow/multirepo-check/workflow.yml
 specify workflow add multirepo-bootstrap --from \
-  https://raw.githubusercontent.com/joaopaschuino/speckit-multirepo/v1.0.1/workflow/multirepo-bootstrap/workflow.yml
+  https://raw.githubusercontent.com/joaopaschuino/speckit-multirepo/v1.0.0/workflow/multirepo-bootstrap/workflow.yml
 ```
 
 (The step install asks an interactive trust confirmation before downloading —
@@ -90,17 +90,19 @@ default-deny; answer `yes`.)
 
 ```sh
 ./install.sh central /path/to/central-repo                     # local (--dev) mode
-./install.sh member  /path/to/member-repo --release v1.0.0     # stable release
-./install.sh member  /path/to/member-repo --release v1.1.0-beta.42  # beta prerelease from develop
+./install.sh member  /path/to/member-repo --release v1.0.0     # published release
+./install.sh member  /path/to/member-repo --release vX.Y.Z-beta.N  # beta built from develop
 ```
 
-Use `--release vX.Y.Z` for stable releases (from `main`) or `--release vX.Y.Z-beta.N` to try an automated beta prerelease published from `develop`.
+Use `--release vX.Y.Z` with any [published release](https://github.com/joaopaschuino/speckit-multirepo/releases),
+or `--release vX.Y.Z-beta.N` with a beta (every push to `develop` that passes CI
+publishes one; the five most recent are kept).
 
 `install.sh` runs, respectively:
 
 ```sh
 specify extension add <clone-dir> --dev
-specify workflow step add multirepo-implement --dev <clone-dir>/step/multirepo-implement
+specify workflow step add multirepo-implement --dev <clone-dir>/step/multirepo_implement
 specify workflow add <clone-dir>/workflow/multirepo --dev
 specify workflow add <clone-dir>/workflow/multirepo-check --dev
 specify workflow add <clone-dir>/workflow/multirepo-bootstrap --dev
@@ -116,9 +118,9 @@ idempotently. Nothing else in your repositories is touched; governance
 bundles are regenerated per dispatch, so there is nothing to migrate.
 
 ```sh
-./install.sh central /path/to/central-repo --release v1.0.1   # or --dev <clone-dir>
-./install.sh member  /path/to/member-a --release v1.0.1
-./install.sh member  /path/to/member-b --release v1.0.1
+./install.sh central /path/to/central-repo --release v1.0.0   # or --dev <clone-dir>
+./install.sh member  /path/to/member-a --release v1.0.0
+./install.sh member  /path/to/member-b --release v1.0.0
 
 specify workflow run multirepo-check   # verify: every member should report ready
 ```
@@ -364,22 +366,34 @@ of its own git repository, never for mono-repo subdirectories — and
   persist_feature: false            # keep feature.json in members
   stop_on_failure: true             # halt before the next wave on failure
   dry_run: false                    # report readiness and waves, dispatch nothing
+  bootstrap: false                  # clone absent members from their url instead (see Bootstrapping)
   missing: error                    # error | skip for locally-absent members
+  model: ""                         # model for every dispatched agent (default: the integration's)
 ```
 
+Settings are parsed strictly, both as literal values and as `{{ … }}`
+expressions (workflow inputs arrive as strings): booleans accept `true`/`false`,
+`yes`/`no`, `1`/`0`; integers accept digits only; `repos` accepts a list or a
+comma-separated string. An unset or blank value takes the default; any other
+value that does not parse fails the step before anything is dispatched — a
+typo such as `-i dry_run=ture` never turns into a real run.
+
 Output (usable in later steps / gates via `{{ steps.implement.output.* }}`):
+`command` (the dispatched command), `workspace` (the workspace id),
 `feature`, `waves` (list of member-id lists), `results` (per-member
 `repo`, `wave`, `status` completed|failed|skipped|missing|not-ready,
 `exit_code`, `tasks_file`, `attempts`, `timed_out`, and `verification` —
-`status` verified|failed|skipped plus each command's `exit_code`,
+`status` verified|incomplete|failed|skipped plus each command's `exit_code`,
 `expected_exit`, `status`, and log tail), `failed`, `missing`, `not_ready`,
-`verification` (member id → verified|failed|skipped),
+`stopped_after_wave` (index of the wave after which a failure halted the
+run, or null), `verification` (member id → verified|incomplete|failed|skipped),
 `verification_summary` (one line), `verification_report` (path of the
 Markdown report the review gate shows), and `members` (the readiness
 report; every declared member on dry runs, with `status`, `reason`,
 `integration`, `constitution`, `domain`, `communicates_with`, `participant`,
-and `verify_only`). Dry runs also return `topology`, a Mermaid flowchart of
-the workspace's domains, dependency edges, and communication edges.
+and `verify_only`). Dry runs also return `dry_run` (true) and `topology`, a
+Mermaid flowchart of the workspace's domains, dependency edges, and
+communication edges.
 
 Dispatch details: each member's agent CLI runs headless (`claude -p …`,
 `copilot -p … --yolo`, …) with `cwd` = the member repo. Environment for every
@@ -820,7 +834,7 @@ an upstream RFC.
   bundle; only workspace and type layers are centralized sources of truth)
 - Input validation (CWE-78): every value from the manifest, the step
   configuration or a task file passes through
-  `step/multirepo-implement/validation.py` before reaching a subprocess —
+  `step/multirepo_implement/validation.py` before reaching a subprocess —
   clone `url`/`path` (see the bootstrap), `git check-ignore` paths, the
   step's `command` (a bare command name: no paths, spaces or shell
   metacharacters) and `model`, and the verification argv (exactly
@@ -858,18 +872,27 @@ an upstream RFC.
 
 ## Development
 
-The test suite needs the `specify_cli` package importable — run it from a
-[Spec Kit checkout](https://github.com/github/spec-kit) with this repository
-cloned inside it, or from any virtualenv that has `specify-cli` installed:
+Requires [uv](https://docs.astral.sh/uv/). `scripts/dev/check.sh` is the single
+entry point, shared with CI; it syncs `.venv` from `uv.lock` (pinned
+`specify-cli`, pytest, ruff, mypy, shellcheck) on first use:
 
 ```sh
-# from a spec-kit checkout with this repo at ./multirepo (or adjust the path)
-uv sync --extra test
-.venv/bin/pytest multirepo/tests
-
-# from this repository, using that venv
-/path/to/spec-kit/.venv/bin/pytest tests
+scripts/dev/check.sh                    # lint, types, then the whole test suite
+scripts/dev/check.sh lint               # ruff + bash -n + shellcheck
+scripts/dev/check.sh types              # mypy
+scripts/dev/check.sh test tests/test_workspace.py -k waves   # any pytest arguments
 ```
+
+To see the orchestrator work end to end, `scripts/dev/check.sh sandbox list`
+prints the scenarios (the feature map: waves, retries, timeouts, holds,
+contract checks, …) and `scripts/dev/check.sh sandbox run <scenario>` builds a
+throwaway workspace, installs the step and workflows with the real `specify`
+CLI, runs the workflow against a fake agent (`tests/fixtures/fake-agent.sh`)
+and writes `evidence.json` (per-member results, orchestration page, agent
+calls, verification report). `tests/test_sandbox.py` compares every scenario
+with `tests/golden/sandbox/<scenario>.json`; after an intended behavior change,
+regenerate with `UPDATE_GOLDEN=1 scripts/dev/check.sh test tests/test_sandbox.py`
+and review the diff.
 
 `tests/test_workspace.py` covers the manifest parser/validator and wave
 computation; `tests/test_step.py` covers step execution with a stubbed
@@ -879,23 +902,21 @@ real CLI and runs/resumes a workflow against a fake agent executable
 
 ## Releasing
 
-Releases follow the `feature → develop → release → main` workflow automated by GitHub Actions (see [CONTRIBUTING.md](CONTRIBUTING.md) for the full specification):
+Two branches: `develop` receives every PR and is the beta channel; `main` is
+the stable channel and only moves when a release is published.
 
-1. **Features → `develop`**: open feature/fix PRs targeting `develop` (`extension.yml` carries `X.Y.Z-beta`). CI runs pytest (Python 3.11–3.13), shell lint (`bash -n` + `shellcheck`), and version checks.
-2. **Automatic betas**: every push to `develop` triggers `.github/workflows/prerelease.yml`, which stamps `X.Y.Z-beta.<run_number>` into `extension.yml` on a detached tag `vX.Y.Z-beta.N`, builds the step zip via `./make-release.sh`, publishes a GitHub prerelease, and prunes older betas (keeping the 5 most recent).
-3. **Start a release**: manually dispatch `.github/workflows/release-start.yml` (`Actions → Release Start → Run workflow`). It cuts `release/X.Y.Z` from `develop`, strips `-beta` from `extension.yml`, pushes the branch, and opens a PR `release/X.Y.Z → main`.
-4. **Review & merge**: update `CHANGELOG.md` (and README install examples if needed) on `release/X.Y.Z`, wait for CI, and merge into `main`.
-5. **Publish stable release**: tag the merged commit on `main` and push:
-   ```sh
-   git checkout main && git pull
-   git tag vX.Y.Z
-   git push origin vX.Y.Z
-   ```
-   `.github/workflows/release.yml` validates the tag against `extension.yml`, builds `dist/step-multirepo-implement-vX.Y.Z.zip` with `./make-release.sh`, and publishes the stable GitHub release.
-6. **Automatic post-release**: merging the `release/*` PR into `main` triggers `.github/workflows/post-release.yml`, which merges `origin/main` back into `develop` and bumps `extension.yml` to `X.(Y+1).0-beta` (minor bump by default; merge conflicts fail the workflow for manual resolution).
+- **Betas**: every push to `develop` that passes CI publishes
+  `<next minor>-beta.<N>` (`.github/workflows/prerelease.yml`). The tag points
+  at a detached commit with the beta version in `extension.yml`, so `develop`
+  is not touched; only the five most recent betas are kept.
+- **Releases**: run **Actions → Release → Run workflow** on `develop` with the
+  new version (`X.Y.Z`). The workflow runs the full check, stamps the version
+  into `extension.yml`, the README install examples and `CHANGELOG.md` (the
+  `[Unreleased]` section becomes the release notes), commits and tags
+  `vX.Y.Z`, pushes `develop` and fast-forwards `main` to it, builds the step
+  archive with `./make-release.sh` and publishes the GitHub release.
 
-The extension installs straight from the tag archive; the custom step ships
-as a dedicated release asset because `specify workflow step add --from`
-expects `step.yml` at the archive root. Users install stable builds with
-`--release vX.Y.Z` and beta builds with `--release vX.Y.Z-beta.N`.
+See [CONTRIBUTING.md](CONTRIBUTING.md). The extension installs straight from
+the tag archive; the custom step ships as a dedicated release asset because
+`specify workflow step add --from` expects `step.yml` at the archive root.
 

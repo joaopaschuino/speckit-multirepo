@@ -39,7 +39,7 @@ def test_check_prerequisites_reports_missing_core(tmp_path):
     root = installed_layout(tmp_path)
     (root / ".specify" / "scripts" / "bash" / "check-prerequisites.sh").unlink()
     script = root / ".specify" / "extensions" / "multirepo" / "scripts" / "bash" / "check-prerequisites.sh"
-    out = subprocess.run(["bash", str(script), "--json"], cwd=root, capture_output=True, text=True)
+    out = subprocess.run(["bash", str(script), "--json"], cwd=root, capture_output=True, text=True, check=False)
     assert out.returncode == 1
     assert "core check-prerequisites.sh not found" in out.stderr
 
@@ -52,7 +52,7 @@ def test_python_check_prerequisites_propagates_core_exit_code(tmp_path):
         "import sys\nprint(' '.join(sys.argv[1:]))\nsys.exit(3)\n", encoding="utf-8"
     )
     script = root / ".specify" / "extensions" / "multirepo" / "scripts" / "python" / "check_prerequisites.py"
-    out = subprocess.run([sys.executable, str(script), "--json"], cwd=root, capture_output=True, text=True)
+    out = subprocess.run([sys.executable, str(script), "--json"], cwd=root, capture_output=True, text=True, check=False)
     assert out.returncode == 3
     assert out.stdout.strip() == "--json"
 
@@ -79,7 +79,7 @@ def test_python_check_prerequisites_runs_core_in_process(tmp_path, monkeypatch, 
 def test_python_check_prerequisites_reports_missing_core(tmp_path):
     root = installed_layout(tmp_path)
     script = root / ".specify" / "extensions" / "multirepo" / "scripts" / "python" / "check_prerequisites.py"
-    out = subprocess.run([sys.executable, str(script), "--json"], cwd=root, capture_output=True, text=True)
+    out = subprocess.run([sys.executable, str(script), "--json"], cwd=root, capture_output=True, text=True, check=False)
     assert out.returncode == 1
     assert "core check_prerequisites.py not found" in out.stderr
 
