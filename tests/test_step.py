@@ -19,6 +19,7 @@ from conftest import (
 S3 = "repo-s3"
 LAMBDA = "repo-lambda"
 GLUE = "repo-glue"
+TASK = "- [ ] T001 implement\n"
 
 
 @pytest.fixture()
@@ -37,7 +38,7 @@ def workspace_setup(tmp_path):
         "lambda": make_member(tmp_path, "lambda"),
         "glue": make_member(tmp_path, "glue"),
     }
-    feature = make_feature(central, task_files={"s3": "", "lambda": ""})
+    feature = make_feature(central, task_files={"s3": TASK, "lambda": TASK})
     return central, members, feature
 
 
@@ -253,7 +254,8 @@ def test_execute_continue_on_failure(workspace_setup, step_module, monkeypatch, 
 def test_execute_parallel_wave_uses_captured_dispatch(
     workspace_setup, step_module, monkeypatch, dispatch_calls
 ):
-    central, _members, _feature = workspace_setup
+    central, _members, feature = workspace_setup
+    (feature / "tasks" / "glue.md").write_text(TASK, encoding="utf-8")
     patch_integration(monkeypatch, dispatch_calls)
 
     result = step_module.MultiRepoImplementStep().execute(
@@ -351,7 +353,7 @@ def test_execute_member_constitution_in_args(tmp_path, step_module, monkeypatch,
     )
     make_member(tmp_path, "s3")
     make_member(tmp_path, "lambda")
-    make_feature(central, task_files={"s3": "", "lambda": ""})
+    make_feature(central, task_files={"s3": TASK, "lambda": TASK})
     constitution = central / "constitutions" / "s3.md"
     constitution.parent.mkdir()
     constitution.write_text("# s3 type rules\n", encoding="utf-8")
@@ -393,7 +395,7 @@ def test_execute_parallel_members_get_their_own_constitution(
     )
     make_member(tmp_path, "s3")
     make_member(tmp_path, "glue")
-    make_feature(central, task_files={"s3": "", "glue": ""})
+    make_feature(central, task_files={"s3": TASK, "glue": TASK})
     constitutions = central / "constitutions"
     constitutions.mkdir()
     (constitutions / "s3.md").write_text("# s3\n", encoding="utf-8")
@@ -428,7 +430,7 @@ def test_execute_governance_bundle_assembles_all_layers(
         members=[{"id": "s3", "path": "repo-s3", "constitution": "constitutions/s3.md"}],
     )
     member = make_member(tmp_path, "s3")
-    make_feature(central, task_files={"s3": ""})
+    make_feature(central, task_files={"s3": TASK})
     memory = central / ".specify" / "memory"
     memory.mkdir(parents=True)
     (memory / "constitution.md").write_text("# workspace rules\n", encoding="utf-8")
@@ -464,7 +466,7 @@ def test_execute_governance_bundle_without_any_layers(
     """No constitutions anywhere: the bundle is still written and dispatched."""
     central = write_workspace(tmp_path, members=[{"id": "s3", "path": "repo-s3"}])
     make_member(tmp_path, "s3")
-    make_feature(central, task_files={"s3": ""})
+    make_feature(central, task_files={"s3": TASK})
     patch_integration(monkeypatch, dispatch_calls)
 
     result = step_module.MultiRepoImplementStep().execute(
@@ -484,7 +486,7 @@ def test_execute_template_constitution_is_reported_absent(
     """A local layer still holding the specify init template defines nothing."""
     central = write_workspace(tmp_path, members=[{"id": "s3", "path": "repo-s3"}])
     member = make_member(tmp_path, "s3")
-    make_feature(central, task_files={"s3": ""})
+    make_feature(central, task_files={"s3": TASK})
     local_memory = member / ".specify" / "memory"
     local_memory.mkdir(parents=True)
     (local_memory / "constitution.md").write_text(
@@ -515,7 +517,7 @@ def test_execute_unreadable_constitution_blocks_dispatch(
         members=[{"id": "s3", "path": "repo-s3", "constitution": "constitutions/s3.md"}],
     )
     make_member(tmp_path, "s3")
-    make_feature(central, task_files={"s3": ""})
+    make_feature(central, task_files={"s3": TASK})
     constitution = central / "constitutions" / "s3.md"
     constitution.parent.mkdir()
     constitution.write_bytes(b"# s3 type rules \xff\xfe\n")  # invalid UTF-8
@@ -541,7 +543,7 @@ def test_execute_unwritable_bundle_fails_that_member(
         members=[{"id": "s3", "path": "repo-s3", "constitution": "constitutions/s3.md"}],
     )
     make_member(tmp_path, "s3")
-    feature = make_feature(central, task_files={"s3": ""})
+    feature = make_feature(central, task_files={"s3": TASK})
     (central / "constitutions").mkdir()
     (central / "constitutions" / "s3.md").write_text("# s3\n", encoding="utf-8")
     feature.chmod(0o555)  # governance/ cannot be created inside the feature dir
@@ -569,7 +571,7 @@ def test_execute_missing_constitution_blocks_dispatch(
         members=[{"id": "s3", "path": "repo-s3", "constitution": "constitutions/s3.md"}],
     )
     make_member(tmp_path, "s3")
-    make_feature(central, task_files={"s3": ""})
+    make_feature(central, task_files={"s3": TASK})
     # No constitutions/ directory: the configured file does not exist.
     patch_integration(monkeypatch, dispatch_calls)
 
@@ -603,7 +605,7 @@ def test_execute_dry_run_reports_without_dispatch(
     )
     make_member(tmp_path, "s3")  # ready
     # lambda: directory absent entirely (never cloned)
-    make_feature(central, task_files={"s3": "", "lambda": ""})
+    make_feature(central, task_files={"s3": TASK, "lambda": TASK})
     patch_integration(monkeypatch, dispatch_calls)
 
     result = step_module.MultiRepoImplementStep().execute(
@@ -654,8 +656,6 @@ def test_execute_dry_run_checks_the_resolved_command(integration, artifact, work
     central, members, feature = workspace_setup
     for member in members.values():
         (member / ".specify" / "integration.json").write_text(json.dumps({"integration": integration}))
-    for repo in ("s3", "lambda"):
-        (feature / "tasks" / f"{repo}.md").write_text("- [ ] T001 implement\n", encoding="utf-8")
     installed = members["s3"] / artifact
     installed.parent.mkdir(parents=True)
     installed.write_text("# Custom command\n", encoding="utf-8")
@@ -710,27 +710,29 @@ def test_command_search_stops_at_git_root(
     assert result.output["members"][0]["status"] == expected_status
 
 
-def test_command_check_ignores_members_without_tasks(
-    workspace_setup, step_module, monkeypatch, dispatch_calls,
+@pytest.mark.parametrize("repos", [None, ["s3", "lambda", "glue"]])
+def test_members_without_tasks_are_not_checked_for_commands_or_dispatched(
+    repos, workspace_setup, step_module, monkeypatch, dispatch_calls,
 ):
     central, members, feature = workspace_setup
-    (feature / "tasks" / "s3.md").write_text("- [ ] T001 implement\n", encoding="utf-8")
-    # lambda has a task file but no assigned tasks; glue has no task file.
+    (feature / "tasks" / "lambda.md").write_text("", encoding="utf-8")
     for repo in ("lambda", "glue"):
         (members[repo] / ".fake/commands/speckit.multirepo.implement.md").unlink()
     patch_integration(monkeypatch, dispatch_calls)
 
-    check = run_step(step_module, central, feature, dry_run=True)
+    check = run_step(step_module, central, feature, dry_run=True, repos=repos)
     assert check.status == step_module.StepStatus.COMPLETED
     report = {member["repo"]: member for member in check.output["members"]}
     assert report["lambda"]["status"] == report["glue"]["status"] == "ready"
-    assert report["lambda"]["participant"] is True
+    assert report["lambda"]["participant"] is False
     assert report["glue"]["participant"] is False
+    assert check.output["waves"] == [["s3"]]
     assert dispatch_calls == []
 
-    result = run_step(step_module, central, feature)
+    result = run_step(step_module, central, feature, repos=repos)
     assert result.status == step_module.StepStatus.COMPLETED
-    assert "glue" not in {member["repo"] for member in result.output["members"]}
+    assert [member["repo"] for member in result.output["members"]] == ["s3"]
+    assert [call["member"] for call in dispatch_calls] == [S3]
 
 
 def test_command_check_includes_completed_tasks(
@@ -791,7 +793,7 @@ def test_execute_missing_skip_dispatches_ready_and_reports_missing(
     make_member(tmp_path, "s3")
     # lambda: cloned but bare — no .specify/ (never initialized)
     (tmp_path / "repo-lambda").mkdir()
-    make_feature(central, task_files={"s3": "", "lambda": ""})
+    make_feature(central, task_files={"s3": TASK, "lambda": TASK})
     patch_integration(monkeypatch, dispatch_calls)
 
     result = step_module.MultiRepoImplementStep().execute(
@@ -829,7 +831,7 @@ def test_execute_missing_skip_still_fails_on_config_errors(
     s3 = make_member(tmp_path, "s3")
     (s3 / ".specify" / "integration.json").unlink()  # config error
     # lambda not cloned at all
-    make_feature(central, task_files={"s3": ""})
+    make_feature(central, task_files={"s3": TASK})
     patch_integration(monkeypatch, dispatch_calls)
 
     result = step_module.MultiRepoImplementStep().execute(
@@ -855,7 +857,7 @@ def test_execute_uncloned_participant_fails_by_default(
         tmp_path,
         members=[{"id": "lambda", "path": "repo-lambda"}],
     )
-    make_feature(central, task_files={"lambda": ""})
+    make_feature(central, task_files={"lambda": TASK})
     # repo-lambda never cloned
     patch_integration(monkeypatch, dispatch_calls)
 

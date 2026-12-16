@@ -12,7 +12,7 @@ Configuration (all fields optional)::
     - id: implement
       type: multirepo-implement
       feature: "specs/001-my-feature"   # default: active feature
-      repos: [s3, lambda]               # default: members with a tasks file
+      repos: [s3, lambda]               # default: members with tasks or verification
       command: speckit.multirepo.implement
       max_concurrency: 1                # per-wave parallelism (stream=False)
       dispatch_timeout: 3600            # seconds, every dispatch and check
@@ -56,9 +56,10 @@ participation and waves are computed, and nothing is dispatched. Each member
 entry also carries its ``domain`` and ``communicates_with`` when declared, and
 ``topology`` holds a Mermaid flowchart of the whole workspace (domains,
 dependency and communication edges). The ``multirepo-check`` workflow wraps
-this mode as a workspace doctor. With a feature, command installation is
-checked only for participants with task checkboxes (open or completed); without
-a feature, the workspace doctor checks the command for all participants.
+this mode as a workspace doctor. With a feature, members without task
+checkboxes or verification do not participate. Command installation is
+checked for participants with open or completed tasks; without a feature,
+the workspace doctor checks the command for all participants.
 
 ``bootstrap: true`` turns the step into the workspace bootstrap: every
 declared member whose ``path`` does not exist and that has a ``url`` is
@@ -324,26 +325,15 @@ class MultiRepoImplementStep(StepBase):
                 ),
             )
 
-        # 3. Participating members (all declared members on a feature-less
+        # 3. Select members (all declared members on a feature-less
         # dry run — the workspace-level readiness report).
-        participants = self._participants(workspace, settings, feature_dir)
-        if not participants and not settings["dry_run"]:
-            return StepResult(
-                status=StepStatus.FAILED,
-                output=output,
-                error=(
-                    "No workspace members participate in this feature. Give "
-                    "the step's 'repos' setting a member id list, or create "
-                    "each member's task file under the feature directory "
-                    "(run /speckit.multirepo.tasks in the central repository)."
-                ),
-            )
+        candidates = self._candidate_members(workspace, settings, feature_dir)
 
         # Task files drive verification-only members and ``ready: false``
         # holds; both need the feature directory.
         task_texts = {
             member.id: self._read_tasks(feature_dir / member.tasks_file)
-            for member in participants
+            for member in candidates
             if feature_dir is not None
         }
         members_with_tasks = {
@@ -354,6 +344,20 @@ class MultiRepoImplementStep(StepBase):
             for member_id, text in task_texts.items()
             if member_id not in members_with_tasks and parse_verification(text) is not None
         }
+        participants = [
+            member for member in candidates
+            if feature_dir is None or member.id in members_with_tasks or member.id in verify_only
+        ]
+        if not participants and not settings["dry_run"]:
+            return StepResult(
+                status=StepStatus.FAILED,
+                output=output,
+                error=(
+                    "No workspace members participate in this feature. Add tasks or a "
+                    "Verification section to a selected member's task file "
+                    "(run /speckit.multirepo.tasks in the central repository)."
+                ),
+            )
         held = self._held_members(workspace, participants, task_texts)
 
         # 4. Member readiness classification (filesystem + integration).
@@ -603,9 +607,9 @@ class MultiRepoImplementStep(StepBase):
         """
         participant_ids = {member.id for member in participants}
         held = {
-            member_id: "task file front matter sets 'ready: false'"
-            for member_id, text in task_texts.items()
-            if not is_marked_ready(text)
+            member.id: "task file front matter sets 'ready: false'"
+            for member in participants
+            if not is_marked_ready(task_texts.get(member.id, ""))
         }
         graph = {member.id: member.depends_on for member in workspace.members}
         changed = True
@@ -648,7 +652,7 @@ class MultiRepoImplementStep(StepBase):
         return f"exit {result['exit_code']}"
 
     @staticmethod
-    def _participants(
+    def _candidate_members(
         workspace: Workspace,
         settings: dict[str, Any],
         feature_dir: Path | None,
@@ -659,8 +663,7 @@ class MultiRepoImplementStep(StepBase):
             # No active feature (feature-less dry run): report the whole
             # declared workspace.
             return list(workspace.members)
-        # Auto-detection: a member participates when its task file exists in
-        # the central feature directory.
+        # Auto-detection starts with members that have a local feature task file.
         return [m for m in workspace.members if (feature_dir / m.tasks_file).is_file()]
 
     @staticmethod

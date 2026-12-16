@@ -357,7 +357,7 @@ of its own git repository, never for mono-repo subdirectories — and
 - id: implement
   type: multirepo-implement
   feature: "specs/001-my-feature"   # default: active feature
-  repos: [s3, lambda]               # default: members with a tasks file
+  repos: [s3, lambda]               # default: members with tasks or verification
   command: speckit.multirepo.implement
   max_concurrency: 1                # per-wave parallelism (captured output)
   dispatch_timeout: 3600            # seconds, every dispatch (sequential and parallel) and every check
@@ -638,8 +638,10 @@ member is classified (`ready` / `not-cloned` / `not-initialized` /
 feature (or the whole workspace when no feature is given), and dispatch
 waves are listed — nothing is dispatched. With a feature, command
 installation is checked only for participating members with task checkboxes,
-including fully completed tasks. Without a feature, it is checked across
-the workspace. The step looks for the command in the member directory and,
+including fully completed tasks. Members without task checkboxes or
+verification are not included in the dispatch waves, even if listed in
+`repos`. Without a feature, installation is checked across the workspace.
+The step looks for the command in the member directory and,
 for a Git checkout, in its ancestors up to and including the Git root.
 If the default implement command is missing, install or re-register the
 multirepo extension with `specify extension add` (see [Install](#install)).
@@ -925,4 +927,3 @@ the stable channel and only moves when a release is published.
 See [CONTRIBUTING.md](CONTRIBUTING.md). The extension installs straight from
 the tag archive; the custom step ships as a dedicated release asset because
 `specify workflow step add --from` expects `step.yml` at the archive root.
-

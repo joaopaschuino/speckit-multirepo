@@ -12,8 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `multirepo-check` reports `command-missing` if the configured command
   is not installed in the member directory or an ancestor through its Git
   root. Feature-scoped checks apply only to participating members with
-  assigned tasks, including completed tasks. Implementation runs stop before
-  dispatch and tell the user how to install the command.
+  assigned tasks, including completed tasks. Members without assigned tasks
+  or verification are not dispatched. A missing command stops the run before
+  dispatch and the error explains how to install it.
 
 ## [1.2.0] - 2026-12-16
 
