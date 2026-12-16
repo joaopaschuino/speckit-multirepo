@@ -56,7 +56,9 @@ participation and waves are computed, and nothing is dispatched. Each member
 entry also carries its ``domain`` and ``communicates_with`` when declared, and
 ``topology`` holds a Mermaid flowchart of the whole workspace (domains,
 dependency and communication edges). The ``multirepo-check`` workflow wraps
-this mode as a workspace doctor.
+this mode as a workspace doctor. With a feature, command installation is
+checked only for participants with task checkboxes (open or completed); without
+a feature, the workspace doctor checks the command for all participants.
 
 ``bootstrap: true`` turns the step into the workspace bootstrap: every
 declared member whose ``path`` does not exist and that has a ``url`` is
@@ -114,7 +116,7 @@ from .workspace import (
     topology_mermaid,
     workspace_waves,
 )
-from .bootstrap import BootstrapError, bootstrap_workspace, origin_url
+from .bootstrap import BootstrapError, bootstrap_workspace, git_toplevel, origin_url
 from .contract import (
     MemberEntry,
     MemberResult,
@@ -176,6 +178,17 @@ _CONFIG_ERROR_STATUSES: tuple[ReadinessStatus, ...] = (
 )
 
 
+def _command_search_roots(project_root: Path) -> Iterator[Path]:
+    yield project_root
+    git_root = git_toplevel(project_root)
+    if git_root is None or git_root == project_root or not project_root.is_relative_to(git_root):
+        return
+    for parent in project_root.parents:
+        yield parent
+        if parent == git_root:
+            return
+
+
 def _command_installed(integration: IntegrationBase, project_root: Path, command: str) -> bool:
     registrar = integration.registrar_config or {}
     directory = registrar.get("dir")
@@ -205,10 +218,15 @@ def _command_installed(integration: IntegrationBase, project_root: Path, command
             manifest = project_root / ".specify" / "extensions" / parts[0] / "extension.yml"
             if not manifest.is_file():
                 return False
-    destination = project_root / Path(directory).expanduser()
-    if not destination.exists() and (legacy := registrar.get("legacy_dir")):
-        destination = project_root / legacy
-    return (destination / f"{name}{suffix}").is_file()
+    directory = Path(directory).expanduser()
+    roots = (project_root,) if directory.is_absolute() else _command_search_roots(project_root)
+    for root in roots:
+        destination = root / directory
+        if not destination.exists() and (legacy := registrar.get("legacy_dir")):
+            destination = root / legacy
+        if (destination / f"{name}{suffix}").is_file():
+            return True
+    return False
 
 
 class MultiRepoImplementStep(StepBase):
@@ -328,10 +346,13 @@ class MultiRepoImplementStep(StepBase):
             for member in participants
             if feature_dir is not None
         }
+        members_with_tasks = {
+            member_id for member_id, text in task_texts.items() if has_task_checkboxes(text)
+        }
         verify_only = {
             member_id
             for member_id, text in task_texts.items()
-            if parse_verification(text) is not None and not has_task_checkboxes(text)
+            if member_id not in members_with_tasks and parse_verification(text) is not None
         }
         held = self._held_members(workspace, participants, task_texts)
 
@@ -340,8 +361,14 @@ class MultiRepoImplementStep(StepBase):
             classify_scope = list(workspace.members)
         else:
             classify_scope = [m for m in participants if m.id not in held]
-        report = self._classify_members(classify_scope, workspace.root, settings["command"], verify_only)
         participant_ids = {member.id for member in participants}
+        report = self._classify_members(
+            classify_scope,
+            workspace.root,
+            settings["command"],
+            command_check_ids=participant_ids if feature_dir is None else members_with_tasks,
+            verify_only=verify_only,
+        )
         output["members"] = []
         for member in classify_scope:
             classified = report[member.id]
@@ -641,6 +668,8 @@ class MultiRepoImplementStep(StepBase):
         members: list[Member],
         workspace_root: Path,
         command: str,
+        *,
+        command_check_ids: set[str],
         verify_only: set[str] | frozenset[str] = frozenset(),
     ) -> dict[str, Readiness]:
         """Classify each member's dispatch readiness.
@@ -730,7 +759,7 @@ class MultiRepoImplementStep(StepBase):
                 continue
 
             entry["integration"] = key
-            if not _command_installed(impl, member.path, command):
+            if member.id in command_check_ids and not _command_installed(impl, member.path, command):
                 entry["status"] = "command-missing"
                 reason = f"command {command!r} is not installed for integration {key!r} in {member.path}"
                 if command.removeprefix("speckit.").startswith("multirepo."):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -653,6 +654,8 @@ def test_execute_dry_run_checks_the_resolved_command(integration, artifact, work
     central, members, feature = workspace_setup
     for member in members.values():
         (member / ".specify" / "integration.json").write_text(json.dumps({"integration": integration}))
+    for repo in ("s3", "lambda"):
+        (feature / "tasks" / f"{repo}.md").write_text("- [ ] T001 implement\n", encoding="utf-8")
     installed = members["s3"] / artifact
     installed.parent.mkdir(parents=True)
     installed.write_text("# Custom command\n", encoding="utf-8")
@@ -673,6 +676,77 @@ def test_execute_dry_run_checks_the_resolved_command(integration, artifact, work
     assert report["s3"]["status"] == "ready"
     assert report["lambda"]["status"] == "command-missing"
     assert "speckit.custom.run" in report["lambda"]["reason"]
+
+
+@pytest.mark.parametrize(
+    ("git_repo", "command_dir", "expected_status"),
+    [
+        (True, "checkout/services", "ready"),
+        (True, ".", "command-missing"),
+        (False, "checkout", "command-missing"),
+    ],
+)
+def test_command_search_stops_at_git_root(
+    git_repo, command_dir, expected_status, tmp_path, step_module, monkeypatch, dispatch_calls,
+):
+    checkout = tmp_path / "checkout"
+    parent = checkout / "services"
+    member = make_member(parent, "s3")
+    command = Path(".fake/commands/speckit.multirepo.implement.md")
+    (member / command).unlink()
+    artifact = tmp_path / command_dir / command
+    artifact.parent.mkdir(parents=True)
+    artifact.write_text("# Implement\n", encoding="utf-8")
+    if git_repo:
+        subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
+
+    central = write_workspace(tmp_path, [{"id": "s3", "path": "checkout/services/repo-s3"}])
+    feature = make_feature(central, task_files={"s3": "- [ ] T001 implement\n"})
+    patch_integration(monkeypatch, dispatch_calls)
+
+    result = run_step(step_module, central, feature, dry_run=True)
+
+    assert result.status == step_module.StepStatus.COMPLETED
+    assert result.output["members"][0]["status"] == expected_status
+
+
+def test_command_check_ignores_members_without_tasks(
+    workspace_setup, step_module, monkeypatch, dispatch_calls,
+):
+    central, members, feature = workspace_setup
+    (feature / "tasks" / "s3.md").write_text("- [ ] T001 implement\n", encoding="utf-8")
+    # lambda has a task file but no assigned tasks; glue has no task file.
+    for repo in ("lambda", "glue"):
+        (members[repo] / ".fake/commands/speckit.multirepo.implement.md").unlink()
+    patch_integration(monkeypatch, dispatch_calls)
+
+    check = run_step(step_module, central, feature, dry_run=True)
+    assert check.status == step_module.StepStatus.COMPLETED
+    report = {member["repo"]: member for member in check.output["members"]}
+    assert report["lambda"]["status"] == report["glue"]["status"] == "ready"
+    assert report["lambda"]["participant"] is True
+    assert report["glue"]["participant"] is False
+    assert dispatch_calls == []
+
+    result = run_step(step_module, central, feature)
+    assert result.status == step_module.StepStatus.COMPLETED
+    assert "glue" not in {member["repo"] for member in result.output["members"]}
+
+
+def test_command_check_includes_completed_tasks(
+    workspace_setup, step_module, monkeypatch, dispatch_calls,
+):
+    central, members, feature = workspace_setup
+    (feature / "tasks" / "lambda.md").write_text("- [x] T001 done\n", encoding="utf-8")
+    (members["lambda"] / ".fake/commands/speckit.multirepo.implement.md").unlink()
+    patch_integration(monkeypatch, dispatch_calls)
+
+    result = run_step(step_module, central, feature, skip_completed=True)
+
+    assert result.status == step_module.StepStatus.FAILED
+    report = {member["repo"]: member for member in result.output["members"]}
+    assert report["lambda"]["status"] == "command-missing"
+    assert dispatch_calls == []
 
 
 def test_execute_dry_run_without_feature_reports_whole_workspace(

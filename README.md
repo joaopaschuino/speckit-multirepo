@@ -636,10 +636,14 @@ member is classified (`ready` / `not-cloned` / `not-initialized` /
 `no-integration` / `unknown-integration` / `no-dispatch` / `command-missing` /
 `constitution-missing`), participation is computed against the active
 feature (or the whole workspace when no feature is given), and dispatch
-waves are listed — nothing is dispatched. If the default implement command
-is missing, install or re-register the multirepo extension in that member
-with `specify extension add` (see [Install](#install)). Use `--json` for a
-machine-readable report:
+waves are listed — nothing is dispatched. With a feature, command
+installation is checked only for participating members with task checkboxes,
+including fully completed tasks. Without a feature, it is checked across
+the workspace. The step looks for the command in the member directory and,
+for a Git checkout, in its ancestors up to and including the Git root.
+If the default implement command is missing, install or re-register the
+multirepo extension with `specify extension add` (see [Install](#install)).
+Use `--json` for a machine-readable report:
 
 ```sh
 run_id=$(specify workflow run multirepo-check --json | jq -r .run_id)

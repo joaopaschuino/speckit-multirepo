@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -72,11 +73,16 @@ def central(tmp_path, fake_agent, monkeypatch):
     return root, feature, lambda_repo
 
 
-def set_up_claude_member(member: Path) -> None:
+def set_up_claude_member(member: Path, *, install_command: bool = True) -> None:
     specify = member / ".specify"
     specify.mkdir(parents=True, exist_ok=True)
     (specify / "integration.json").write_text(json.dumps({"integration": "claude"}), encoding="utf-8")
-    skill = member / ".claude" / "skills" / "speckit-multirepo-implement"
+    if install_command:
+        install_claude_command(member)
+
+
+def install_claude_command(root: Path) -> None:
+    skill = root / ".claude" / "skills" / "speckit-multirepo-implement"
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text("# Implement\n", encoding="utf-8")
 
@@ -489,7 +495,7 @@ def test_contract_check_member_runs_after_producer(central):
 
 
 def test_monorepo_members_are_subdirectories(tmp_path, fake_agent, monkeypatch):
-    """Mono-repo: the root is central, members are subdirectories of it."""
+    """Mono-repo: members dispatch using the command installed at the Git root."""
     from conftest import make_feature
 
     root = tmp_path / "mono"
@@ -502,8 +508,10 @@ def test_monorepo_members_are_subdirectories(tmp_path, fake_agent, monkeypatch):
             {"id": "web", "path": members["web"], "depends_on": ["api"]},
         ],
     )
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    install_claude_command(root)
     for rel in members.values():
-        set_up_claude_member(root / rel)
+        set_up_claude_member(root / rel, install_command=False)
     feature = make_feature(
         root,
         task_files={
@@ -533,8 +541,6 @@ def test_monorepo_members_are_subdirectories(tmp_path, fake_agent, monkeypatch):
 
 def test_multirepo_bootstrap_clones_missing_members(central, tmp_path):
     """The bootstrap workflow clones an absent member from its manifest url."""
-    import subprocess
-
     root, _feature, _lambda_repo = central
     remote = tmp_path / "remotes" / "glue"
     remote.mkdir(parents=True)
