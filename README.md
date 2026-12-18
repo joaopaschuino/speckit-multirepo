@@ -828,6 +828,11 @@ Until then, this package is the reference implementation to collect usage
 evidence (integration rework, spec→PR lead time, breaking-change rate) for
 an upstream RFC.
 
+## Security
+
+See [Security notes](SECURITY.md) for Veracode triage of log-forging findings
+in scripts installed by Spec Kit core.
+
 ## Limitations (v1)
 
 - Constitution enforcement still happens through the implementing agent:
