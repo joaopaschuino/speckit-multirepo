@@ -425,6 +425,15 @@ class MultiRepoImplementStep(StepBase):
         output["waves"] = waves
         output["missing"] = [member.id for member in locally_missing]
         output["not_ready"] = sorted(held)
+        if precheck and through_wave is not None and through_wave >= len(waves):
+            return StepResult(
+                status=StepStatus.FAILED,
+                output=output,
+                error=(
+                    f"No wave at index {through_wave} for precheck: "
+                    f"{len(waves)} ready wave(s) (zero-based)."
+                ),
+            )
 
         # 7. Dispatch, wave by wave, with the feature axis exported.
         results: list[MemberResult] = []

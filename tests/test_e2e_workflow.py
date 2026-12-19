@@ -615,6 +615,21 @@ def test_external_precheck_uses_skip_completed_without_changing_run_artifacts(
     assert {path: path.read_text(encoding="utf-8") for path in verification_dir.iterdir()} == originals
 
 
+def test_external_precheck_rejects_out_of_range_wave(central):
+    root, feature, _lambda_repo = central
+    install_components()
+
+    result = run_multirepo(root, feature, "dispatch=external", "phase=precheck", "through_wave=2")
+    assert result.exit_code == 1, result.output
+    state = read_run_state(root)
+    implement = state["step_results"]["implement"]
+    assert implement["status"] == "failed"
+    assert "No wave at index 2 for precheck: 2 ready wave(s)" in implement["error"]
+    assert implement["output"]["waves"] == [["s3"], ["lambda"]]
+    assert not (feature / "verification").exists()
+    assert not Path(os.environ["FAKE_AGENT_LOG"]).exists()
+
+
 def test_sequential_dispatch_timeout_kills_hung_agent(central):
     import time
 
