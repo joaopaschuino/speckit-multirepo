@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Workspace audit takes its readiness results from `multirepo-check`,
+  with manual checks as a fallback when the workflow is not installed.
+- The implementation step writes both verification reports, including
+  `verification/report.html`, on initial execution and when retried by
+  `specify workflow resume`. The chat orchestrator reports the HTML
+  path instead of generating the file.
+- The help command reads the installed README for command and
+  troubleshooting guidance.
+
+### Removed
+
+- The chat orchestrator's `--report-only` mode; resuming a failed
+  implementation now refreshes the HTML automatically.
+
 ## [1.2.0] - 2026-12-16
 
 Versions 1.0.1 and 1.1.0 were prepared but never published; their changes

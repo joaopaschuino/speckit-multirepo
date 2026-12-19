@@ -122,6 +122,7 @@ from .contract import (
     VerificationOutcome,
     VerificationStatus,
 )
+from .report_html import write_report_html
 from .settings import SETTINGS, SettingError, is_expression
 from .tasks import all_tasks_done, has_task_checkboxes, is_marked_ready, open_task_ids
 from .validation import UnsafeArgumentError, validate_command_name, validate_model_name
@@ -366,6 +367,7 @@ class MultiRepoImplementStep(StepBase):
             output["verification"] = {}
             output["verification_summary"] = "dry run: nothing dispatched or verified"
             output["verification_report"] = ""
+            output["verification_report_html"] = ""
             return StepResult(status=StepStatus.COMPLETED, output=output)
 
         # Configuration errors abort in every mode: they are manifest/setup
@@ -472,6 +474,20 @@ class MultiRepoImplementStep(StepBase):
             )
         except OSError:
             output["verification_report"] = ""
+
+        try:
+            output["verification_report_html"] = str(
+                write_report_html(
+                    feature_dir / VERIFICATION_DIR / "report.html",
+                    feature_dir,
+                    results,
+                    waves,
+                    stopped_after_wave,
+                    context.run_id,
+                )
+            )
+        except OSError:
+            output["verification_report_html"] = ""
 
         if failed:
             summary = ", ".join(

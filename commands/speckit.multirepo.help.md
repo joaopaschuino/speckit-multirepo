@@ -66,91 +66,27 @@ whether baseline specs exist: `specs/baseline/*/spec.md` (written by
 baseline at all mean a brownfield workspace whose existing code is not yet
 described by any spec.
 
-## Step 3 — Answer from this map
+## Step 3 — Consult the installed documentation
 
-Draw on these facts; do not invent commands or flags beyond them.
+Read `.specify/extensions/multirepo/README.md` for the command table
+("Who runs what, where") and troubleshooting guidance. Match those
+instructions to the role, installed extensions and feature state from
+Steps 1 and 2. Use the invocation form registered by this repository's
+agent integration. If the README is missing, answer from the detected
+role and state and give a next command you know is available; do not
+invent commands or flags.
 
-**The Spec Kit flow around this extension.** A feature starts with the
-standard cycle, run **in the central repository** when the work spans
-repositories: constitution once per project; then per feature
-`specify` → `plan` → `tasks` (each reviewed before the next; `clarify`,
-`checklist`, `analyze` are optional quality gates), then `implement` →
-`converge` until convergence reports Converged. An idea that is not yet a
-feature may belong to the `assess` extension (evidence first, ending in go /
-needs-clarification / kill); a defect belongs to the `bug` extension
-(assess → fix → test). Multi-repo dispatch only enters after `tasks`
-exist.
+**The workspace model.** All feature state lives in the central specs
+repository; members produce only implementation code. The central
+repository splits tasks, assembles workspace, member-type and local
+governance (the most restrictive rule wins), and dispatches participating
+members in waves ordered by `depends_on`. Runtime communication
+(`domain`, `communicates_with`) does not affect dispatch. Baseline specs
+describe existing code and are context, not dispatched work.
 
-**Who runs what, where.**
-
-| Where | Invocation | What it does |
-|---|---|---|
-| Central, agent chat | `specify` cycle (`speckit.specify`, `speckit.plan`, `speckit.tasks`) | produces the feature's spec, plan, tasks |
-| Central, agent chat | `speckit.multirepo.tasks` | splits `tasks.md` into `tasks/<member>.md` slices, root becomes an orchestration page |
-| Central, agent chat | `speckit.multirepo.workspace [audit\|bootstrap]` | scaffolds or audits `.specify/workspace.yml`; `bootstrap` clones the missing members from their `url` |
-| Central, agent chat | `speckit.multirepo.domain [auto\|guided <member>]` | maps the domain topology (`domain`, `communicates_with`) from evidence in member repos, writes `.specify/memory/domain.md` |
-| Central, agent chat | `speckit.multirepo.reverse [auto [<member>...]\|guided <member>\|contracts-only]` | reverse-engineers baseline specs of existing members into `specs/baseline/<member>/` (contracts, data model, behaviors, external dependencies, with `file:line` evidence) and proposes type constitutions under `constitutions/`; never edits the manifest |
-| Central, agent chat | `speckit-multirepo-orchestrate [<feature-dir>] [--auto]` | entry point for implementation + validation after `tasks` (router side): requires `tasks/<member>.md`, runs `multirepo-check` (aborts on configuration errors), runs `multirepo` polling its output and relaying the gates in the chat (`--auto` pre-approves them), reports per member, writes `<feature>/verification/report.html`; never generates spec/plan/tasks |
-| Central, terminal | `specify workflow run multirepo -i feature=<dir>` | dispatches implementation to members in waves, interactive gates |
-| Central, terminal | `specify workflow run multirepo-check [--json]` | read-only doctor: member readiness + waves, dispatches nothing |
-| Central, terminal | `specify workflow run multirepo-bootstrap [-i dry_run=true]` | clones members missing locally from their manifest `url`, git-ignores clones inside the central repo |
-| Central, terminal | `specify workflow resume <run-id>` | re-runs a failed run; completed members are skipped |
-| Member, agent chat | `speckit.multirepo.implement` | implements this member's task slice (usually dispatched headlessly by the orchestrator, not typed) |
-
-Command invocation syntax varies by integration (skills-mode agents register
-`speckit-multirepo-tasks`, others `speckit.multirepo.tasks`) — quote the
-form present in this repository's agent command directory.
-
-**Naming convention.** The extension id is `multirepo` (one word): every
-command is `speckit.multirepo.<name>` (skill `speckit-multirepo-<name>`). The
-workflows (`multirepo`, `multirepo-check`, `multirepo-bootstrap`) and the
-step type `multirepo-implement` keep their names.
-
-**The workspace model.** All feature state lives in the central repository
-(spec, plan, orchestration `tasks.md`, per-member task files, governance
-bundles, workflow runs); members produce only implementation code, so a
-member's PR is a pure implementation diff. Dispatch order is topological
-over `depends_on` (human knowledge — never invented), computed per feature
-over participating members only. The manifest's `domain` and
-`communicates_with` fields describe the runtime communication topology
-(cycles allowed) and never affect dispatch; `speckit.multirepo.domain`
-fills them from code evidence plus the team's context. Baseline specs
-(`specs/baseline/<member>/`, from `speckit.multirepo.reverse`) describe
-what existing members do today — read by `speckit.multirepo.tasks`, cited
-in `specify`/`plan` prompts (Spec Kit does not load them itself), never
-dispatched. Governance is three constitution layers —
-workspace (`central/.specify/memory/constitution.md`), per-member-type file
-declared in the manifest, member-local — assembled at dispatch into
-`<feature>/governance/<member>.md` and handed to the member's agent;
-conflicts resolve to the most restrictive rule.
-
-**Troubleshooting map.**
-
-- Tasks are split and the user wants to implement and validate from the
-  chat → `speckit-multirepo-orchestrate` in the central (`--auto` for no
-  questions); the review summary lands in `<feature>/verification/report.html`.
-- A member failed → fix the code in that member repository, then
-  `specify workflow resume <run-id>` in the central; members whose task
-  files are fully checked off are not dispatched again.
-- A member is not cloned locally → clone it with `specify workflow run
-  multirepo-bootstrap` (needs the member's `url` in the manifest), or
-  re-run with `-i missing=skip` (configuration mistakes still abort; `skip`
-  covers local absence only).
-- Unclear whether the workspace is healthy → `specify workflow run
-  multirepo-check --json` and inspect the `members` report.
-- Tasks were not split → run `speckit.multirepo.tasks` in the central (the
-  `after_tasks` hook offers it automatically after `speckit.tasks`).
-- Wrong dispatch order → fix `depends_on` in `.specify/workspace.yml`; the
-  graph is never inferred.
-- Nobody knows which repos talk to which → `speckit.multirepo.domain`
-  (`auto` for a full sweep, `guided <member>` to walk the flow from one
-  piece); the result is visible in `multirepo-check`'s `topology` output.
-- Existing code, no specs (members declared, no `specs/baseline/*/`) →
-  `speckit.multirepo.reverse` before the first feature: `contracts-only`
-  to centralize the interface specs, `auto` for a full draft, `guided
-  <member>` to turn observed behavior into requirements with the team.
-  Run `speckit.multirepo.domain` first when `.specify/memory/domain.md`
-  is missing — reverse uses its confirmed edges as context.
+**Naming convention.** The extension id is `multirepo`: commands are
+`speckit.multirepo.<name>` (skills `speckit-multirepo-<name>`).
+The workflow and step ids keep their names.
 
 ## Step 4 — Answer shape
 

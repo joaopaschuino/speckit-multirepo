@@ -154,6 +154,11 @@ def test_install_run_and_resume(central):
     assert per_repo["s3"]["status"] == "completed"
     assert per_repo["lambda"]["status"] == "failed"
     assert implement["output"]["waves"] == [["s3"], ["lambda"]]
+    html_path = feature / "verification" / "report.html"
+    assert implement["output"]["verification_report_html"] == str(html_path)
+    html = html_path.read_text(encoding="utf-8")
+    assert "Implementation: <span class=\"badge fail\">failed</span>" in html
+    assert "<h3>lambda</h3>" in html
 
     # -- resume after fixing the member: run completes ---------------------
     (lambda_repo / "fail-agent").unlink()
@@ -165,6 +170,11 @@ def test_install_run_and_resume(central):
     implement = state["step_results"]["implement"]
     per_repo = {r["repo"]: r for r in implement["output"]["results"]}
     assert all(r["status"] == "completed" for r in per_repo.values())
+    assert implement["output"]["verification_report_html"] == str(html_path)
+    html = html_path.read_text(encoding="utf-8")
+    assert "Implementation: <span class=\"badge ok\">completed</span>" in html
+    assert "Nothing requires attention." in html
+    assert f"specify workflow status {RUN_ID}" in html
     # The resumed dispatch re-ran s3 too (idempotent no-op expectation) and
     # then lambda.
     log = read_agent_log(Path(os.environ["FAKE_AGENT_LOG"]))
@@ -292,6 +302,8 @@ def test_extension_installs_and_registers_commands(tmp_path, fake_agent, monkeyp
     assert result.exit_code == 0, result.output
 
     assert (member / ".specify" / "extensions" / "multirepo" / "extension.yml").is_file()
+    installed_readme = member / ".specify" / "extensions" / "multirepo" / "README.md"
+    assert "### Who runs what, where" in installed_readme.read_text(encoding="utf-8")
     skills = member / ".claude" / "skills"
     assert (skills / "speckit-multirepo-implement").exists()
     assert (skills / "speckit-multirepo-tasks").exists()
@@ -372,13 +384,18 @@ def test_verification_retry_status_and_review_gate(central):
     assert "| lambda | completed | verified | 2 | — |" in (
         feature / "verification" / "report.md"
     ).read_text(encoding="utf-8")
+    html_path = feature / "verification" / "report.html"
+    assert output["verification_report_html"] == str(html_path)
+    assert "2/2 members verified" in html_path.read_text(encoding="utf-8")
 
 
 def test_verification_failure_fails_run_without_retries(central):
     root, feature, _lambda_repo = central
     install_components()
     (feature / "tasks" / "s3.md").write_text(
-        "- [ ] s3 task\n\n## Verification\n\n- test: `exit 1`\n", encoding="utf-8"
+        "- [ ] s3 task\n\n## Verification\n\n- test: `exit 1`\n"
+        "- context: `printf '%s\\n' 'setup banner' 'FAIL <script>&' 'error: \"bad\"'; exit 1`\n",
+        encoding="utf-8",
     )
 
     result = run_multirepo(root, feature)
@@ -391,6 +408,11 @@ def test_verification_failure_fails_run_without_retries(central):
     assert s3["status"] == "failed"
     assert s3["verification"]["status"] == "failed"
     assert (feature / "verification" / "s3.log").is_file()
+    html = (feature / "verification" / "report.html").read_text(encoding="utf-8")
+    assert "expected exit 0 · got 1" in html
+    assert '<pre>FAIL &lt;script&gt;&amp;\nerror: &quot;bad&quot;</pre>' in html
+    assert "setup banner" not in html
+    assert "verification/s3.feedback.md" in html
 
 
 def test_sequential_dispatch_timeout_kills_hung_agent(central):
