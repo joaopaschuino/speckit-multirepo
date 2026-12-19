@@ -357,7 +357,7 @@ of its own git repository, never for mono-repo subdirectories — and
 - id: implement
   type: multirepo-implement
   feature: "specs/001-my-feature"   # default: active feature
-  repos: [s3, lambda]               # default: members with a tasks file
+  repos: [s3, lambda]               # default: members with tasks or verification
   command: speckit.multirepo.implement
   max_concurrency: 1                # per-wave parallelism (captured output)
   dispatch_timeout: 3600            # seconds, every dispatch (sequential and parallel) and every check
@@ -461,9 +461,9 @@ ready: false
 ---
 ```
 
-is held back (`status: not-ready`, listed in `not_ready`), and so is every
-participant that depends on it; the rest of the feature dispatches. Remove
-the flag and re-run to dispatch the remainder.
+is held back (`status: not-ready`, listed in `not_ready`), even if the file
+contains no tasks or verification. Its dependents are also held; the rest
+of the feature dispatches. Remove the flag and re-run to dispatch the remainder.
 
 ### Cross-repo contract checks — verification-only members
 
@@ -593,8 +593,8 @@ active feature) and `--auto` for a non-interactive run.
    It never generates spec, plan, or tasks.
 2. **Pre-flight** — `specify workflow run multirepo-check --json`; any
    participant in `no-dispatch` / `no-integration` / `unknown-integration` /
-   `constitution-missing` is reported with its fix and nothing is
-   dispatched.
+   `command-missing` / `constitution-missing` is reported with its fix and
+   nothing is dispatched.
 3. **Dispatch** — `specify workflow run multirepo -i feature=<dir>` in the
    background, polling its output (a dispatch may last up to
    `dispatch_timeout` per member). The `confirm` and `review` gates are
@@ -690,11 +690,19 @@ Two tools keep the workspace healthy as the team grows:
 **`specify workflow run multirepo-check`** — a read-only doctor for the
 workspace. It runs the orchestrator step in `dry_run` mode: every declared
 member is classified (`ready` / `not-cloned` / `not-initialized` /
-`no-integration` / `unknown-integration` / `no-dispatch` /
+`no-integration` / `unknown-integration` / `no-dispatch` / `command-missing` /
 `constitution-missing`), participation is computed against the active
 feature (or the whole workspace when no feature is given), and dispatch
-waves are listed — nothing is dispatched. Use `--json` for a
-machine-readable report:
+waves are listed — nothing is dispatched. With a feature, command
+installation is checked only for participating members with task checkboxes,
+including fully completed tasks. Members without task checkboxes or
+verification are not included in the dispatch waves, even if listed in
+`repos`. Without a feature, installation is checked across the workspace.
+The step looks for the command in the member directory and,
+for a Git checkout, in its ancestors up to and including the Git root.
+If the default implement command is missing, install or re-register the
+multirepo extension with `specify extension add` (see [Install](#install)).
+Use `--json` for a machine-readable report:
 
 ```sh
 run_id=$(specify workflow run multirepo-check --json | jq -r .run_id)
@@ -878,6 +886,11 @@ The manifest is deliberately shaped as a candidate native contract:
 Until then, this package is the reference implementation to collect usage
 evidence (integration rework, spec→PR lead time, breaking-change rate) for
 an upstream RFC.
+
+## Security
+
+See [Security notes](SECURITY.md) for Veracode triage of log-forging findings
+in scripts installed by Spec Kit core.
 
 ## Limitations (v1)
 

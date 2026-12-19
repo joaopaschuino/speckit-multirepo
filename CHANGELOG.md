@@ -7,8 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `multirepo-check` reports `command-missing` if the configured command
+  is not installed in the member directory or an ancestor through its Git
+  root. Feature-scoped checks apply only to participating members with
+  assigned tasks, including completed tasks. Members without assigned tasks
+  or verification are not dispatched. A missing command stops the run before
+  dispatch and the error explains how to install it.
+
 ### Changed
 
+- `speckit.multirepo.implement` now requires workers to execute tasks directly
+  in headless mode without delegating implementation. Mandatory extension hooks
+  still run as part of the command protocol.
 - Workspace audit takes its readiness results from `multirepo-check`,
   with manual checks as a fallback when the workflow is not installed
   or the active feature points to a missing directory.

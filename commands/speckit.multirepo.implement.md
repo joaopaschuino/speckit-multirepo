@@ -18,6 +18,15 @@ You **MUST** consider the user input before proceeding (if not empty). When this
 
 This repository is a **member** of a multirepo workspace. The active feature is specified in a **central specs repository**: `FEATURE_DIR` (resolved below) points into that central repository, not this one. You implement code **in this repository only**, following the member's task file from the central feature directory.
 
+## Direct execution (headless mode)
+
+When the orchestrator dispatches this command with a tasks file, a governance bundle, and optional verification feedback, **you are the worker**. Use your own tools in this session to execute each task in `FEATURE_DIR/TASKS_FILE`: read files, write code, and run tests.
+
+- Do not delegate implementation: do not invoke other Spec Kit commands (such as `/speckit.implement` or `/speckit.tasks`), dispatch subagents or external agents to do the work, or re-run this command. Do not ask for confirmation: there is no user in headless mode.
+- Execute mandatory extension hooks (`optional: false`) in `hooks.before_implement` and `hooks.after_implement` as described in the hook sections. They are part of the command protocol, not delegation.
+- You may use the runtime's internal tools to parallelize read-only work such as exploration, but you must implement the tasks and mark their checkboxes yourself. The result must be verifiable by the commands in `## Verification`.
+- Only the exit codes from `## Verification` count as proof that the implementation passes verification. The orchestrator reruns those commands itself; delegating work does not transfer your responsibility for making them pass or marking completed tasks.
+
 ## Pre-Execution Checks
 
 **Check for extension hooks (before implementation)**:
@@ -97,6 +106,7 @@ This repository is a **member** of a multirepo workspace. The active feature is 
    - Task details: ID, description, file paths
 
 8. Execute implementation following the member task file:
+   - Execute each task yourself in this session — do not delegate implementation to other commands or agents (see [Direct execution (headless mode)](#direct-execution-headless-mode)).
    - Phase-by-phase execution: complete each phase before moving to the next
    - Respect dependencies: sequential tasks in order; `[P]` tasks may be treated as parallelizable
    - Follow TDD where the task list pairs test and implementation tasks
