@@ -27,6 +27,7 @@ import signal
 import subprocess
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -105,7 +106,7 @@ def run_verification(
     *,
     cwd: Path,
     timeout: float | None,
-    log_path: Path,
+    log_path: Path | None,
     attempt: int,
     label: str,
 ) -> VerificationOutcome:
@@ -113,15 +114,17 @@ def run_verification(
 
     All commands run (a failure does not short-circuit the rest), so retry
     feedback names every broken check at once. Each command is bounded by
-    *timeout* seconds. Output is appended to *log_path* under a per-attempt
+    *timeout* seconds. If provided, output is appended to *log_path* under a per-attempt
     header. Returns ``{"status": "verified" | "failed", "attempt", "label",
     "commands": [...]}``.
     """
     shell = shutil.which("sh")
     results: list[CheckResult] = []
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    with log_path.open("a", encoding="utf-8") as log:
-        log.write(f"### attempt {attempt} ({label})\n")
+    if log_path is not None:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+    with (log_path.open("a", encoding="utf-8") if log_path is not None else nullcontext()) as log:
+        if log is not None:
+            log.write(f"### attempt {attempt} ({label})\n")
         for check in commands:
             started = time.monotonic()
             if shell is None:
@@ -134,12 +137,13 @@ def run_verification(
             passed = not timed_out and exit_code == check.expected_exit
             if timed_out:
                 output = f"{output}\n[timed out after {timeout}s]".lstrip("\n")
-            log.write(
-                f"=== {check.name}: {check.command} "
-                f"(exit {exit_code}, expected {check.expected_exit}, "
-                f"{'passed' if passed else 'failed'}, {duration}s)\n"
-            )
-            log.write(output if output.endswith("\n") or not output else output + "\n")
+            if log is not None:
+                log.write(
+                    f"=== {check.name}: {check.command} "
+                    f"(exit {exit_code}, expected {check.expected_exit}, "
+                    f"{'passed' if passed else 'failed'}, {duration}s)\n"
+                )
+                log.write(output if output.endswith("\n") or not output else output + "\n")
             results.append(
                 {
                     "name": check.name,

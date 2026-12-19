@@ -25,7 +25,7 @@ Configuration (all fields optional)::
       verify_retries: 0                 # re-dispatches after a failed verification
       model: ""                         # model for every dispatched agent (default: the integration's)
       dispatch: cli                     # external: caller dispatches; the step verifies
-      phase: all                        # bundles: external governance preview (no verification)
+      phase: all                        # external previews: bundles or skip_completed precheck
       through_wave:                     # external only: last wave to verify (zero-based)
 
 **Objective verification.** After a member's dispatch, the commands listed in
@@ -233,14 +233,16 @@ class MultiRepoImplementStep(StepBase):
         output: dict[str, Any] = {"command": settings["command"]}
         external = settings["dispatch"] == "external"
         bundles_only = settings["phase"] == "bundles"
+        precheck = settings["phase"] == "precheck"
+        preview = bundles_only or precheck
         through_wave = settings["through_wave"]
-        if not external and (bundles_only or through_wave is not None):
+        if not external and (preview or through_wave is not None):
             return StepResult(
                 status=StepStatus.FAILED,
                 output=output,
-                error="'phase=bundles' and 'through_wave' require 'dispatch=external'.",
+                error="'phase' values other than 'all' and 'through_wave' require 'dispatch=external'.",
             )
-        if bundles_only:
+        if preview:
             # A preview must not replace the last verification report.
             output["dry_run"] = True
 
@@ -433,6 +435,8 @@ class MultiRepoImplementStep(StepBase):
             for wave_index, wave in enumerate(waves):
                 if through_wave is not None and wave_index > through_wave:
                     break
+                if precheck and through_wave is not None and wave_index != through_wave:
+                    continue
                 wave_members = [m for m in ready if m.id in wave]
                 for member, result in self._dispatch_wave(
                     wave_members,
@@ -492,12 +496,14 @@ class MultiRepoImplementStep(StepBase):
             output["verification_report"] = ""
         else:
             output["verification_summary"] = self._verification_summary(verification)
-            try:
-                output["verification_report"] = str(
-                    write_report(feature_dir / VERIFICATION_DIR / "report.md", feature_dir, results)
-                )
-            except OSError:
-                output["verification_report"] = ""
+            output["verification_report"] = ""
+            if not precheck:
+                try:
+                    output["verification_report"] = str(
+                        write_report(feature_dir / VERIFICATION_DIR / "report.md", feature_dir, results)
+                    )
+                except OSError:
+                    pass
 
         if failed:
             summary = ", ".join(
@@ -811,11 +817,13 @@ class MultiRepoImplementStep(StepBase):
         runs = 0
         external = settings["dispatch"] == "external"
         bundles_only = settings["phase"] == "bundles"
+        precheck = settings["phase"] == "precheck"
         if external:
             result["dispatch"] = "external"
 
         def set_status(status: PageStatus) -> None:
-            update_orchestration_status(orchestration_page, member.id, status)
+            if not precheck:
+                update_orchestration_status(orchestration_page, member.id, status)
 
         def prepare_bundle() -> Path | None:
             try:
@@ -835,11 +843,12 @@ class MultiRepoImplementStep(StepBase):
                 commands,
                 cwd=member.path,
                 timeout=settings["dispatch_timeout"],
-                log_path=log_path,
+                log_path=None if precheck else log_path,
                 attempt=runs,
                 label=label,
             )
-            outcome["log"] = str(log_path)
+            if not precheck:
+                outcome["log"] = str(log_path)
             outcome["runs"] = runs
             result["verification"] = outcome
             return outcome
@@ -855,7 +864,7 @@ class MultiRepoImplementStep(StepBase):
                 result["status"] = "completed"
             return result
 
-        if commands or (external and member.id not in verify_only):
+        if not precheck and (commands or (external and member.id not in verify_only)):
             try:
                 if commands:
                     verification_dir.mkdir(parents=True, exist_ok=True)
@@ -870,6 +879,9 @@ class MultiRepoImplementStep(StepBase):
         # the objective checks.
         if member.id in verify_only:
             result["mode"] = "verify-only"
+            if precheck:
+                result["status"] = "skipped"
+                return result
             if not commands:
                 # An empty section proves nothing: never report it verified.
                 result["status"] = "skipped"
@@ -884,12 +896,12 @@ class MultiRepoImplementStep(StepBase):
                 write_feedback(feedback_path, member.id, member.tasks_file, outcome, log_path)
             return result
 
-        if external and prepare_bundle() is None:
+        if external and not precheck and prepare_bundle() is None:
             return result
 
         feedback: Path | None = None
         checked_off = settings["skip_completed"] and self._tasks_completed(tasks_path)
-        if checked_off and (not external or not commands):
+        if checked_off and (precheck or not external or not commands):
             if not commands:
                 result["status"] = "skipped"
                 result["exit_code"] = 0
@@ -903,9 +915,13 @@ class MultiRepoImplementStep(StepBase):
                 result["exit_code"] = 0
                 set_status("verified")
                 return result
-            feedback = write_feedback(
-                feedback_path, member.id, member.tasks_file, outcome, log_path
-            )
+            if not precheck:
+                feedback = write_feedback(
+                    feedback_path, member.id, member.tasks_file, outcome, log_path
+                )
+        if precheck:
+            result["status"] = "completed"
+            return result
 
         impl = None
         bundle = None

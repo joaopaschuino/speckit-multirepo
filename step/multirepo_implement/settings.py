@@ -103,7 +103,7 @@ SETTINGS: dict[str, Callable[[Any], Any]] = {
     "command": _text(DEFAULT_COMMAND),
     "model": _text(None),
     "dispatch": _choice("cli", "external"),
-    "phase": _choice("all", "bundles"),
+    "phase": _choice("all", "bundles", "precheck"),
     "through_wave": _integer(None, minimum=0),
     "max_concurrency": _integer(1, minimum=1),
     "dispatch_timeout": _integer(3600, minimum=1),

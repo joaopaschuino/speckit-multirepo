@@ -370,7 +370,7 @@ of its own git repository, never for mono-repo subdirectories — and
   missing: error                    # error | skip for locally-absent members
   model: ""                         # model for every dispatched agent (default: the integration's)
   dispatch: cli                     # external: caller dispatches; the step verifies
-  phase: all                        # bundles: external governance preview (no verification)
+  phase: all                        # external previews: bundles or skip_completed precheck
   through_wave:                     # external only: last wave to verify (zero-based)
 ```
 
@@ -404,6 +404,9 @@ verifies each reached member at most once per run; the caller owns
 `verify_retries`. Use `phase=bundles` to get governance paths for members
 that need an agent, without changing task status or the verification report.
 Use `through_wave` to verify only an already-dispatched prefix of the waves.
+Before launching agents, `phase=precheck` with `through_wave` checks just
+that wave and reports the members `skip_completed` would skip, without
+changing the status page or verification files.
 
 Dispatch details: each member's agent CLI runs headless (`claude -p …`,
 `copilot -p … --yolo`, …) with `cwd` = the member repo. Environment for every

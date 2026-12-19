@@ -564,6 +564,57 @@ def test_external_dispatch_stops_for_unchecked_tasks_without_verification_comman
     assert not (feature / "verification" / "s3.feedback.md").exists()
 
 
+@pytest.mark.parametrize(
+    ("checkbox", "check", "expected_status", "expected_verification"),
+    [
+        ("x", "true", "skipped", "verified"),
+        ("x", "false", "completed", "failed"),
+        ("x", None, "skipped", "skipped"),
+        (" ", "true", "completed", None),
+    ],
+)
+def test_external_precheck_uses_skip_completed_without_changing_run_artifacts(
+    central, checkbox, check, expected_status, expected_verification
+):
+    root, feature, lambda_repo = central
+    install_components()
+    verification = "" if check is None else f"\n## Verification\n\n- test: `touch checked; {check}`\n"
+    (feature / "tasks" / "lambda.md").write_text(
+        f"- [{checkbox}] Implement lambda\n{verification}", encoding="utf-8"
+    )
+    (feature / "tasks" / "s3.md").write_text(
+        "- [x] Implement s3\n\n## Verification\n\n- test: `touch checked`\n",
+        encoding="utf-8",
+    )
+    page = feature / "tasks.md"
+    page_contents = "| Member | Status |\n|--------|--------|\n| lambda | verified |\n"
+    page.write_text(page_contents, encoding="utf-8")
+    verification_dir = feature / "verification"
+    verification_dir.mkdir()
+    originals = {verification_dir / name: f"Previous {name}\n" for name in (
+        "report.md", "lambda.log", "lambda.feedback.md",
+    )}
+    for path, contents in originals.items():
+        path.write_text(contents, encoding="utf-8")
+
+    result = run_multirepo(root, feature, "dispatch=external", "phase=precheck", "through_wave=1")
+    assert result.exit_code == 0, result.output
+    output = read_run_state(root)["step_results"]["implement"]["output"]
+    assert output["dry_run"] is True
+    assert output["verification_report"] == ""
+    assert output["waves"] == [["s3"], ["lambda"]]
+    member, = output["results"]
+    assert member["repo"] == "lambda"
+    assert member["status"] == expected_status
+    verification = member["verification"]
+    assert (verification["status"] if verification else None) == expected_verification
+    assert not (root / "repo-s3" / "checked").exists()
+    assert (lambda_repo / "checked").exists() == (checkbox == "x" and check is not None)
+    assert not Path(os.environ["FAKE_AGENT_LOG"]).exists()
+    assert page.read_text(encoding="utf-8") == page_contents
+    assert {path: path.read_text(encoding="utf-8") for path in verification_dir.iterdir()} == originals
+
+
 def test_sequential_dispatch_timeout_kills_hung_agent(central):
     import time
 

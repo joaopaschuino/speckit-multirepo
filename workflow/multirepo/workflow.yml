@@ -25,11 +25,11 @@ inputs:
   phase:
     type: string
     required: false
-    prompt: "all (default) runs the step normally; bundles with dispatch=external only prepares governance bundles, without verification or status updates"
+    prompt: "all (default) runs the step normally; external previews are bundles (only prepare governance) or precheck (identify members skip_completed would skip)"
   through_wave:
     type: string
     required: false
-    prompt: "With dispatch=external, stop after verifying this zero-based wave index; omit to verify all waves"
+    prompt: "Zero-based wave index for dispatch=external: only this wave in phase=precheck, or all waves through this one otherwise; omit for all waves"
   missing:
     type: string
     required: false
