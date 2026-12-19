@@ -297,7 +297,7 @@ def write_feedback(
     member_id: str,
     tasks_file: str,
     verification: VerificationOutcome,
-    log_path: Path,
+    log_path: Path | None,
 ) -> Path:
     """Write the retry feedback file handed to the member's next dispatch."""
     any_failed = any(c["status"] != "passed" for c in verification["commands"])
@@ -308,7 +308,7 @@ def write_feedback(
             f"the previous attempt ({verification['label']}), and some failed.",
             "Fix the implementation so every check exits with its expected code.",
         ]
-    else:
+    elif verification["commands"]:
         intro = [
             "All checks passed, but tasks remain open. The multirepo orchestrator",
             f"ran the objective checks from the `## Verification` section of `{tasks_file}`",
@@ -316,15 +316,20 @@ def write_feedback(
             "and every one exited with its expected code; the open tasks below are",
             "why this member is dispatched again.",
         ]
+    else:
+        intro = [
+            f"No verification commands are configured for `{tasks_file}`,",
+            "but tasks remain open after the previous dispatch.",
+        ]
     lines = [
         f"# Verification feedback — {member_id}",
         "",
         *intro,
         "Do not edit or weaken the `## Verification` section, and do not",
         "uncheck completed tasks.",
-        "",
-        f"Full output of every check: `{log_path}`.",
     ]
+    if log_path is not None:
+        lines.extend(["", f"Full output of every check: `{log_path}`."])
     for check in verification["commands"]:
         if check["status"] == "passed":
             continue
@@ -347,13 +352,19 @@ def write_feedback(
         )
     open_tasks = verification.get("open_tasks") or []
     if open_tasks:
+        completion = (
+            "Every check passed, but the member is done only when every task is\n"
+            "done. Finish these (and check them off), or report why one cannot"
+            if verification["commands"]
+            else "The member is done only when every task is done.\n"
+            "Finish these (and check them off), or report why one cannot"
+        )
         lines.extend(
             [
                 "",
                 f"## Open tasks — {len(open_tasks)} still unchecked in `{tasks_file}`",
                 "",
-                "Every check passed, but the member is done only when every task is",
-                "done. Finish these (and check them off), or report why one cannot",
+                completion,
                 f"be done: {', '.join(open_tasks)}.",
             ]
         )

@@ -855,10 +855,11 @@ class MultiRepoImplementStep(StepBase):
                 result["status"] = "completed"
             return result
 
-        if commands:
+        if commands or (external and member.id not in verify_only):
             try:
-                verification_dir.mkdir(parents=True, exist_ok=True)
-                log_path.write_text(f"# Verification log — {member.id}\n", encoding="utf-8")
+                if commands:
+                    verification_dir.mkdir(parents=True, exist_ok=True)
+                    log_path.write_text(f"# Verification log — {member.id}\n", encoding="utf-8")
                 feedback_path.unlink(missing_ok=True)
             except OSError as exc:
                 result["error"] = f"cannot prepare verification log: {exc}"
@@ -937,11 +938,21 @@ class MultiRepoImplementStep(StepBase):
                     set_status("failed")
                     return result
             if not commands:
-                result["status"] = "completed"
-                result["verification"] = not_verified("no '## Verification' section")
-                set_status("completed")
-                return result
-            outcome = verify("after external dispatch" if external else f"after dispatch {attempt}")
+                open_tasks = self._open_tasks(tasks_path) if external else []
+                if not open_tasks:
+                    result["status"] = "completed"
+                    result["verification"] = not_verified("no '## Verification' section")
+                    set_status("completed")
+                    return result
+                outcome = {
+                    "status": "incomplete",
+                    "commands": [],
+                    "open_tasks": open_tasks,
+                    "label": "after external dispatch",
+                }
+                result["verification"] = outcome
+            else:
+                outcome = verify("after external dispatch" if external else f"after dispatch {attempt}")
             if outcome["status"] == "verified":
                 # Passing checks are not enough while the agent left tasks
                 # open: the member is not done, whatever its report says.
@@ -957,15 +968,16 @@ class MultiRepoImplementStep(StepBase):
                 outcome["status"] = "incomplete"
                 outcome["open_tasks"] = open_tasks
             feedback = write_feedback(
-                feedback_path, member.id, member.tasks_file, outcome, log_path
+                feedback_path, member.id, member.tasks_file, outcome, log_path if commands else None
             )
 
         result["status"] = "failed"
         attempt_label = "one external verification" if external else f"{result['attempts']} dispatch(es)"
         open_tasks = outcome.get("open_tasks", [])
         if outcome["status"] == "incomplete":
+            prefix = "checks passed but " if commands else ""
             result["error"] = (
-                f"checks passed but {len(open_tasks)} task(s) are still open after "
+                f"{prefix}{len(open_tasks)} task(s) are still open after "
                 f"{attempt_label}: {', '.join(open_tasks[:5])}"
                 f"{' …' if len(open_tasks) > 5 else ''} (tasks file: {member.tasks_file})"
             )

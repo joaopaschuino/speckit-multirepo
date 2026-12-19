@@ -524,6 +524,46 @@ def test_external_bundle_preview_and_wave_scoped_verification(central):
     assert not Path(os.environ["FAKE_AGENT_LOG"]).exists()
 
 
+def test_external_dispatch_stops_for_unchecked_tasks_without_verification_commands(central):
+    root, feature, lambda_repo = central
+    install_components()
+    page = feature / "tasks.md"
+    page.write_text(
+        "| Member | Task file | Status |\n"
+        "|--------|-----------|--------|\n"
+        "| s3 | tasks/s3.md | dispatched |\n"
+        "| lambda | tasks/lambda.md | pending |\n",
+        encoding="utf-8",
+    )
+    (feature / "tasks" / "s3.md").write_text("- [ ] T001 unfinished\n", encoding="utf-8")
+    (feature / "tasks" / "lambda.md").write_text(
+        "- [x] Implement lambda\n\n## Verification\n\n- test: `touch checked`\n",
+        encoding="utf-8",
+    )
+
+    result = run_multirepo(root, feature, "dispatch=external")
+    assert result.exit_code == 1, result.output
+    output = read_run_state(root)["step_results"]["implement"]["output"]
+    assert output["stopped_after_wave"] == 0
+    s3, = output["results"]
+    assert s3["status"] == "failed"
+    assert s3["verification"]["status"] == "incomplete"
+    assert s3["verification"]["open_tasks"] == ["T001"]
+    assert "| s3 | tasks/s3.md | incomplete |" in page.read_text(encoding="utf-8")
+    assert not (lambda_repo / "checked").exists()
+    feedback = (feature / "verification" / "s3.feedback.md").read_text(encoding="utf-8")
+    assert "No verification commands" in feedback
+    assert "T001" in feedback
+    assert "Full output" not in feedback
+
+    (feature / "tasks" / "s3.md").write_text("- [x] T001 finished\n", encoding="utf-8")
+    result = run_multirepo(root, feature, "dispatch=external")
+    assert result.exit_code == 0, result.output
+    assert (lambda_repo / "checked").exists()
+    assert "| s3 | tasks/s3.md | completed |" in page.read_text(encoding="utf-8")
+    assert not (feature / "verification" / "s3.feedback.md").exists()
+
+
 def test_sequential_dispatch_timeout_kills_hung_agent(central):
     import time
 
