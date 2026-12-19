@@ -57,23 +57,23 @@ This repository is the **central specs repository** of a multirepo workspace. Th
 
 1. Read `.specify/workspace.yml` (same checks as the orchestrator: schema, ids, known dependencies, acyclic `depends_on` graph, `communicates_with` referencing known members other than itself — cycles there are allowed). If it is invalid, report the parser error and stop.
 
-2. **Check each declared member** and build a status table:
+2. **Get readiness from the workflow**: run `specify workflow run multirepo-check --json` from the repo root. The JSON on stdout is the run outcome; on success, take its `run_id` and read `.specify/workflows/runs/<run_id>/state.json` → `.step_results.check.output`. Use `members` (one entry per declared member, keyed by `repo`, with `status`, `reason`, `participant`), `waves`, `not_ready`, and `missing` as the source of readiness and dispatch planning. Show all declared members, including held members and nonparticipants. If the workflow is not installed or the run fails with `Feature directory not found`, use the manual fallback below. For any other failure, report the error and stop.
+
+   Format the results for the user:
 
    | Member | Cloned | Initialized | Integration | Constitution | URL | Status |
    |--------|--------|-------------|-------------|--------------|-----|--------|
    | app-lambda-integracao | yes | yes | claude | constitutions/lambda.md ✓ | git@github.com:app/lambda.git (suggested) | ready |
    | app-glue-etl | **no** | — | — | — | git@github.com:app/glue.git | not cloned — run bootstrap |
 
-   - *Cloned*: the member `path` exists on disk
-   - *Initialized*: `<path>/.specify` exists
-   - *Integration*: `integration` in the manifest, or `<path>/.specify/integration.json`
-   - *Constitution*: the manifest's `constitution` file exists in this repository
+   - Use the workflow's readiness fields for Cloned, Initialized, Integration, Constitution and Status; include `reason` where applicable. Do not infer a result for a check that the workflow did not perform.
    - *URL*: the manifest's `url`; when it is missing and the member exists, the member's `origin` remote marked *(suggested)* — only if the member path is the top level of its own git repository (same rule as Mode 1; never for mono-repo subdirectories)
-   - Map failures to statuses: not cloned / not initialized / no integration / constitution missing
+
+   **Manual fallback**: check each declared member manually. *Cloned* means the member `path` exists; *Initialized* means `<path>/.specify` exists; *Integration* is the manifest's `integration` or `<path>/.specify/integration.json`; *Constitution* checks that the manifest's `constitution` file exists in this repository. Map failures to not cloned / not initialized / no integration / constitution missing. In the report, say why the fallback was used. For `Feature directory not found`, name the stale active feature path from the error and explain that it does not exist in the current checkout.
 
 3. **Detect drift**: repeat the Mode 1 discovery scan; list Spec Kit projects found by that scan that are **not** declared in the manifest as "undeclared candidates".
 
-4. **Report**: the table above, a note to run the bootstrap (Mode 3) when any member is not cloned but has a `url`, undeclared candidates, a **topology** section when any member declares `domain` or `communicates_with` — a Mermaid `flowchart LR` with one `subgraph` per domain, `dep ==> member` for each `depends_on` edge (execution order), `a -.-> b` for each `communicates_with` edge (`a <-.-> b` when both list each other) — and a note that `specify workflow run multirepo-check` gives the same readiness report (plus dispatch waves) in machine-readable form via `--json`.
+4. **Report**: the table above, a note to run the bootstrap (Mode 3) when any member is not cloned but has a `url`, undeclared candidates, and a **topology** section when any member declares `domain` or `communicates_with` — a Mermaid `flowchart LR` with one `subgraph` per domain, `dep ==> member` for each `depends_on` edge (execution order), `a -.-> b` for each `communicates_with` edge (`a <-.-> b` when both list each other). Note that the audit takes its readiness results from `multirepo-check` (or say when the manual fallback was used).
 
 5. **Additions need confirmation**: if the user asked to add a member (or approves an undeclared candidate), append the entry with `depends_on: []` (its id follows the Mode 1 rules and must not collide with an existing id — derive it from the relative path if it would) and flag that the dependency must be set by hand. **Never** modify or remove existing members or their `depends_on` in this mode.
 

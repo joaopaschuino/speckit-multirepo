@@ -213,7 +213,7 @@ def test_execute_skip_completed(workspace_setup, step_module, monkeypatch, dispa
 
 
 def test_execute_stop_on_failure(workspace_setup, step_module, monkeypatch, dispatch_calls):
-    central, _members, _feature = workspace_setup
+    central, _members, feature = workspace_setup
     patch_integration(monkeypatch, dispatch_calls, fail_repos={S3: 1})
 
     result = step_module.MultiRepoImplementStep().execute(
@@ -226,6 +226,10 @@ def test_execute_stop_on_failure(workspace_setup, step_module, monkeypatch, disp
     assert result.output["failed"] == ["s3"]
     assert result.output["stopped_after_wave"] == 0
     assert "1 member dispatch(es) failed: s3 (exit 1)" in (result.error or "")
+    html = (feature / "verification" / "report.html").read_text(encoding="utf-8")
+    assert "0/2 members verified" in html
+    assert "not dispatched" in html
+    assert "<h3>lambda</h3><p>stopped after wave 1 failed</p>" in html
 
 
 def test_execute_continue_on_failure(workspace_setup, step_module, monkeypatch, dispatch_calls):
@@ -1031,6 +1035,13 @@ def test_verification_passing_records_verified_and_status(
     report = (feature / "verification" / "report.md").read_text(encoding="utf-8")
     assert "| s3 | completed | verified | 1 | — |" in report
     assert result.output["verification_report"] == str(feature / "verification" / "report.md")
+    html_path = feature / "verification" / "report.html"
+    assert result.output["verification_report_html"] == str(html_path)
+    html = html_path.read_text(encoding="utf-8")
+    assert "<!doctype html>" in html
+    assert "completed · verified" in html
+    assert "Nothing requires attention." in html
+    assert "<script" not in html
 
     # Status column: dispatched while the agent runs, then the outcome.
     assert "| s3 | tasks/s3.md | — | dispatched |" in seen_status[0]
