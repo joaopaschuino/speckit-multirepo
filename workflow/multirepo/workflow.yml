@@ -18,6 +18,18 @@ inputs:
     type: string
     required: false
     prompt: "Set to true to report member readiness and waves without dispatching anything"
+  dispatch:
+    type: string
+    required: false
+    prompt: "cli (default) dispatches headlessly; external means the caller already dispatched the members and this step only builds governance bundles and verifies"
+  phase:
+    type: string
+    required: false
+    prompt: "all (default) runs the step normally; bundles with dispatch=external only prepares governance bundles, without verification or status updates"
+  through_wave:
+    type: string
+    required: false
+    prompt: "With dispatch=external, stop after verifying this zero-based wave index; omit to verify all waves"
   missing:
     type: string
     required: false
@@ -25,7 +37,7 @@ inputs:
   verify_retries:
     type: string
     required: false
-    prompt: "Re-dispatches per member after a failed verification, with the failure log attached (default 0)"
+    prompt: "CLI re-dispatches per member after a failed verification, with the failure log attached (default 0); external retries belong to the caller"
   dispatch_timeout:
     type: string
     required: false
@@ -51,6 +63,9 @@ steps:
     type: multirepo-implement
     feature: "{{ inputs.feature }}"
     dry_run: "{{ inputs.dry_run }}"
+    dispatch: "{{ inputs.dispatch }}"
+    phase: "{{ inputs.phase }}"
+    through_wave: "{{ inputs.through_wave }}"
     missing: "{{ inputs.missing }}"
     verify_retries: "{{ inputs.verify_retries }}"
     dispatch_timeout: "{{ inputs.dispatch_timeout }}"

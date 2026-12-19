@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `speckit.multirepo.orchestrate --subagent` dispatches member agents in the
+  host session while the workflow prepares governance and verifies each wave.
+
 ## [1.2.0] - 2026-12-16
 
 Versions 1.0.1 and 1.1.0 were prepared but never published; their changes

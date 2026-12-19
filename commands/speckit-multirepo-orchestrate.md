@@ -18,6 +18,7 @@ Accepted forms (tokens in any order):
 
 - `<feature-dir>` — the feature to orchestrate, a path under `specs/` (relative to the repo root, e.g. `specs/001-orders`, or absolute). Default: the active feature.
 - `--auto` — non-interactive mode: the workflow's gates (`confirm`, `review`) are pre-approved and nothing is asked; the final report is still written and shown.
+- `--subagent` — dispatch member agents in this session using the host's subagent mechanism; the workflow still prepares governance and verifies. Incompatible with `--report-only`; reject that combination before running anything.
 - `--report-only` — dispatch nothing: rebuild `verification/report.html` from this feature's **latest** `multirepo` run — the one whose results are in the current `verification/report.md` (each run overwrites it, so older runs cannot be rendered). Do Steps 1, 5 and 6 only — use it after a manual `specify workflow resume`, which refreshes `report.md` but not the HTML.
 - Any other text is a note from the user (for example "only report, the review is mine"); honor it when it does not contradict the rules below.
 
@@ -27,9 +28,11 @@ This is the chat entry point for **everything after `tasks`**: implementation an
 
 Scope rules that apply in every mode:
 
-- **No spec, plan, or tasks generation.** This command never runs `speckit.specify`, `speckit.plan`, `speckit.tasks`, or `speckit.multirepo.tasks`, and never edits `spec.md`, `plan.md`, `tasks.md`, or `tasks/<member>.md`. When something is missing, it stops and names the command to run.
+- **No spec, plan, or tasks generation.** This command never runs `speckit.specify`, `speckit.plan`, `speckit.tasks`, or `speckit.multirepo.tasks`, and never edits `spec.md`, `plan.md`, or `tasks/<member>.md` itself. It only edits the existing Status cells in `tasks.md` to record an external dispatch. When something is missing, it stops and names the command to run.
 - **Validation is the workflow's, not yours.** Whether a member is done is decided by the exit codes of its `## Verification` checks, run by the orchestrator step (with `verify_retries` re-dispatches and `verification/<member>.feedback.md`). Never re-run checks yourself to "confirm", never mark a member verified from an agent's own report, and never edit member repositories.
-- **Write scope.** The only files this command writes are under `<feature>/verification/`: `report.html` and the run capture files `orchestrate.json` / `orchestrate.log`. Everything else in that directory (`report.md`, `<member>.log`, `<member>.feedback.md`) belongs to the workflow step.
+- **Write scope.** Aside from those Status cells, the only files this command writes are under `<feature>/verification/`: `report.html` and the run capture files `orchestrate.json` / `orchestrate.log`. Everything else in that directory (`report.md`, `<member>.log`, `<member>.feedback.md`) belongs to the workflow step.
+
+Before following Steps 1–3, check whether the host can launch and await in-session subagents whose changes land in the member checkouts the workflow verifies. If `--subagent` was requested but the host cannot do this, warn the user and use the normal flow, including its ordinary pre-flight. Otherwise, in subagent mode add `-i dispatch=external` to the Step 3 check so it evaluates readiness without requiring a headless integration.
 
 ## Step 1 — Resolve the feature
 
@@ -72,12 +75,40 @@ The JSON on stdout is the run outcome (`run_id`, `status`, `error`); the step's 
 
 If the check itself fails (non-zero exit, unparseable JSON), report its error and **STOP**.
 
-## Step 4 — Run `multirepo` and poll its output
+## Step 4 — Dispatch and verify
+
+**Confirm gate (both modes).** Interactively, show the plan from Step 3 and ask the user to approve the dispatch (this is the workflow's `confirm` gate); a rejection ends the command with nothing dispatched. With `--auto`, it is approved.
+
+### With `--subagent`
+
+1. From the central repository, run the bundle preview before launching any agents:
+
+   ```sh
+   specify workflow run multirepo -i feature=<FEATURE_REL> -i dispatch=external -i phase=bundles -i confirm=approve -i review=approve [-i missing=skip] --json < /dev/null
+   ```
+
+   Forward an agreed `missing=skip` to every run in this mode. Read the preview run's `state.json` → `.step_results.implement.output.results` for each member's `governance` path, and use its `waves` and `members` (including member checkout paths) as the dispatch plan. If preparation fails or the plan differs from the approved pre-flight, do not dispatch. A bundle preview does not replace the verification report.
+
+2. Follow the waves in order. For each ready participant in the wave except members marked `verify_only` (the workflow runs their contract checks without an agent), use the host's subagent tool to launch an agent working in that member's checkout. Pass the absolute member checkout, the absolute feature directory (set `SPECIFY_FEATURE_DIRECTORY` to it and `SPECIFY_FEATURE_NO_PERSIST=1` when running worker commands), the member's task path from the manifest relative to that feature, and the governance bundle's absolute path. Have the subagent follow the worker-side `speckit.multirepo.implement` instructions non-interactively, with the relative task path and the bundle as arguments; supply the worker instructions if the host cannot load the command by name. The subagent implements only that slice and checks off completed tasks in its own central task file. It must not edit the central Status table, write verification artifacts, or change another member. As each member is launched, update only its Status cell in the central `tasks.md` to `dispatched`. Members in one wave may run in parallel; wait for every launched subagent to settle before verifying. If the host fails to launch a member, report the failure and stop rather than treating it as dispatched. A subagent's report is not verification.
+
+3. After each wave, verify the dispatched prefix, never the later waves. From the central repository run:
+
+   ```sh
+   specify workflow run multirepo -i feature=<FEATURE_REL> -i dispatch=external -i through_wave=<ZERO_BASED_WAVE_INDEX> -i confirm=approve [-i review=approve] [-i dispatch_timeout=…] [-i missing=skip] --json \
+     < /dev/null > <FEATURE_DIR>/verification/orchestrate.json 2> <FEATURE_DIR>/verification/orchestrate.log
+   ```
+
+   Create the capture directory first. For intermediate waves pass `-i review=approve` so only the last run asks for review; on the last wave leave `review` unset unless `--auto`. If there are no ready waves, run once without `through_wave` so missing and held members still get a report. Read the JSON and the corresponding `state.json` → `.step_results.implement.output.results` after every run, even on a non-zero exit. Check the run outcome before proceeding. The prefix includes earlier waves so the workflow's current report covers all members reached so far.
+
+4. If verification is `failed` or `incomplete`, re-dispatch only the affected implementation members with retries left, in dependency order and using `verification/<member>.feedback.md` as additional context, then repeat verification for the same prefix. Track launches yourself: `verify_retries` (default 0) is the number of **additional** launches per member, not a count of verification runs. Do not launch agents for verification-only members or retry an invalid run/missing workflow result as if it were a failed check. Do not advance to the next wave until the current prefix succeeds. If a failure cannot be retried or retries run out, stop dispatching and use the latest failed run for Steps 5–6.
+
+5. On the final run, relay any review gate as described below under **Relay gates**, then do Steps 5–6.
+
+### Normal background dispatch
 
 Dispatches are long: each member may take up to `dispatch_timeout` seconds (default 3600) per dispatch, plus every verification command, times `1 + verify_retries` attempts. Never block on the command with a short tool timeout and never assume a quiet terminal means a hung run.
 
-1. **Confirm gate.** Interactively, show the plan from Step 3 and ask the user to approve the dispatch (this is the workflow's `confirm` gate); a rejection ends the command with nothing dispatched. With `--auto`, it is approved.
-2. **Start the run in the background**, capturing stdout (the final JSON) and stderr (the live stream of the member agents) separately. Pass `-i confirm=approve` (the user already decided in 1). Interactively, leave `review` unset so the review gate pauses for the user; with `--auto`, pass `-i review=approve` too. Forward the user's own `verify_retries`, `dispatch_timeout`, or `missing=skip` choice as `-i key=value` when they gave one.
+1. **Start the run in the background**, capturing stdout (the final JSON) and stderr (the live stream of the member agents) separately. Pass `-i confirm=approve` (the user already decided at the confirm gate). Interactively, leave `review` unset so the review gate pauses for the user; with `--auto`, pass `-i review=approve` too. Forward the user's own `verify_retries`, `dispatch_timeout`, or `missing=skip` choice as `-i key=value` when they gave one.
 
    ```sh
    mkdir -p <FEATURE_DIR>/verification
@@ -87,9 +118,10 @@ Dispatches are long: each member may take up to `dispatch_timeout` seconds (defa
 
    Always redirect stdin from `/dev/null`: the workflow pauses the `review` gate only when stdin is not a TTY, and a background job in a job-controlled shell may still inherit the terminal.
 
-3. **Poll** until the process exits: every 30–60 s, read the new lines of `orchestrate.log` and give the user a short progress line (current wave/member, dispatch start/finish, verification attempt) — not the raw log. Read `<FEATURE_DIR>/tasks.md` too: the workflow keeps its Status column current (`dispatched` → `verified` / `completed` / `failed`). Keep polling for as long as the run is alive; only consider it stuck when no log line and no Status change appeared for longer than `dispatch_timeout` — then report it and ask the user whether to keep waiting (with `--auto`: keep waiting; the step's own watchdog kills a dispatch that exceeds `dispatch_timeout`).
-4. **Read the outcome.** `orchestrate.json` holds the run outcome: `run_id`, `status` (`completed` / `paused` / `failed` / `aborted`), `gate` (when paused: `step_id`, `message`, `options`), and `error`. The implement step's output is in the run state, `.specify/workflows/runs/<run_id>/state.json` → `.step_results.implement.output` (`results` per member — `repo`, `status`, `attempts`, `error`, `exit_code`, `timed_out`, `verification` — plus `verification`, `verification_summary`, `verification_report`, `failed`, `missing`, `not_ready`, `waves`, `stopped_after_wave`). If stdout is not valid JSON, report the tail of `orchestrate.log` and **STOP**.
-5. **Relay gates.** When `status` is `paused` with `gate.step_id == "review"`: generate the HTML report first (Step 5), show the `verification_summary` and the report path, and ask the user to approve or reject — the same choice the terminal gate offers. Then continue the run:
+2. **Poll** until the process exits: every 30–60 s, read the new lines of `orchestrate.log` and give the user a short progress line (current wave/member, dispatch start/finish, verification attempt) — not the raw log. Read `<FEATURE_DIR>/tasks.md` too: the workflow keeps its Status column current (`dispatched` → `verified` / `completed` / `failed`). Keep polling for as long as the run is alive; only consider it stuck when no log line and no Status change appeared for longer than `dispatch_timeout` — then report it and ask the user whether to keep waiting (with `--auto`: keep waiting; the step's own watchdog kills a dispatch that exceeds `dispatch_timeout`).
+3. **Read the outcome.** `orchestrate.json` holds the run outcome: `run_id`, `status` (`completed` / `paused` / `failed` / `aborted`), `gate` (when paused: `step_id`, `message`, `options`), and `error`. The implement step's output is in the run state, `.specify/workflows/runs/<run_id>/state.json` → `.step_results.implement.output` (`results` per member — `repo`, `status`, `attempts`, `error`, `exit_code`, `timed_out`, `verification` — plus `verification`, `verification_summary`, `verification_report`, `failed`, `missing`, `not_ready`, `waves`, `stopped_after_wave`). If stdout is not valid JSON, report the tail of `orchestrate.log` and **STOP**.
+
+**Relay gates.** When `status` is `paused` with `gate.step_id == "review"`: generate the HTML report first (Step 5), show the `verification_summary` and the report path, and ask the user to approve or reject — the same choice the terminal gate offers. Then continue the run:
 
    ```sh
    specify workflow resume <run_id> -i review=<approve|reject> --json \
@@ -98,7 +130,7 @@ Dispatches are long: each member may take up to `dispatch_timeout` seconds (defa
 
    (any other paused gate: relay its `gate.message` and `gate.options` the same way, passing the gate's verdict input on resume). With `--auto` no gate pauses; if one does anyway, resume it with `approve` and say so in the report.
 
-A `failed` run is a normal outcome, not a crash: the step has already written `verification/report.md` and the per-member files, and the run can be resumed after the failing member is fixed. Do not resume a failed run on your own — whether to fix and resume is the user's decision.
+A `failed` verification run is a normal outcome, not a crash: the step has already written `verification/report.md` and the per-member files. Except for the subagent retries described above, do not resume or retry a failed run on your own — whether to fix and resume is the user's decision.
 
 ## Step 5 — Write `<FEATURE_DIR>/verification/report.html`
 

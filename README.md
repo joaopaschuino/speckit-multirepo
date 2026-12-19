@@ -369,6 +369,9 @@ of its own git repository, never for mono-repo subdirectories — and
   bootstrap: false                  # clone absent members from their url instead (see Bootstrapping)
   missing: error                    # error | skip for locally-absent members
   model: ""                         # model for every dispatched agent (default: the integration's)
+  dispatch: cli                     # external: caller dispatches; the step verifies
+  phase: all                        # bundles: external governance preview (no verification)
+  through_wave:                     # external only: last wave to verify (zero-based)
 ```
 
 Settings are parsed strictly, both as literal values and as `{{ … }}`
@@ -382,7 +385,8 @@ Output (usable in later steps / gates via `{{ steps.implement.output.* }}`):
 `command` (the dispatched command), `workspace` (the workspace id),
 `feature`, `waves` (list of member-id lists), `results` (per-member
 `repo`, `wave`, `status` completed|failed|skipped|missing|not-ready,
-`exit_code`, `tasks_file`, `attempts`, `timed_out`, and `verification` —
+`exit_code`, `tasks_file`, `attempts`, `timed_out`, `governance` (bundle path),
+`dispatch` (external mode only), and `verification` —
 `status` verified|incomplete|failed|skipped plus each command's `exit_code`,
 `expected_exit`, `status`, and log tail), `failed`, `missing`, `not_ready`,
 `stopped_after_wave` (index of the wave after which a failure halted the
@@ -394,6 +398,12 @@ report; every declared member on dry runs, with `status`, `reason`,
 and `verify_only`). Dry runs also return `dry_run` (true) and `topology`, a
 Mermaid flowchart of the workspace's domains, dependency edges, and
 communication edges.
+
+With `dispatch=external`, no agent integration is required. The step
+verifies each reached member at most once per run; the caller owns
+`verify_retries`. Use `phase=bundles` to get governance paths for members
+that need an agent, without changing task status or the verification report.
+Use `through_wave` to verify only an already-dispatched prefix of the waves.
 
 Dispatch details: each member's agent CLI runs headless (`claude -p …`,
 `copilot -p … --yolo`, …) with `cwd` = the member repo. Environment for every
@@ -583,7 +593,9 @@ and validation — everything after `tasks`. It runs in the **central
 repository** (router side) and drives the workflows above for you; it is
 not `speckit.multirepo.implement`, the worker-side command that runs inside
 a member. Arguments: the feature directory under `specs/` (default: the
-active feature) and `--auto` for a non-interactive run.
+active feature), `--auto` for a non-interactive run, and `--subagent` for
+in-session member dispatch. `--subagent` cannot be combined with
+`--report-only`.
 
 1. **Precondition** — the feature must already have `tasks/<member>.md`
    files (from `/speckit.multirepo.tasks`); otherwise it stops and says so.
@@ -591,15 +603,21 @@ active feature) and `--auto` for a non-interactive run.
 2. **Pre-flight** — `specify workflow run multirepo-check --json`; any
    participant in `no-dispatch` / `no-integration` / `unknown-integration` /
    `constitution-missing` is reported with its fix and nothing is
-   dispatched.
+   dispatched. Subagent mode checks checkout and governance readiness but
+   does not require a headless integration.
 3. **Dispatch** — `specify workflow run multirepo -i feature=<dir>` in the
    background, polling its output (a dispatch may last up to
    `dispatch_timeout` per member). The `confirm` and `review` gates are
    asked in the chat (`workflow resume <run-id> -i review=…`); `--auto`
-   pre-approves them.
+   pre-approves them. With `--subagent`, the workflow prepares governance
+   bundles first, the host launches and waits for agents in each dependency
+   wave, and the workflow verifies externally dispatched work before the
+   next wave. If the host has no suitable subagent mechanism, the command
+   warns and falls back to headless dispatch.
 4. **Validation** is the workflow's own: `## Verification` exit codes,
    `verify_retries`, and `verification/<member>.feedback.md` — the command
-   only reports the outcome per member.
+   reports the outcome per member. In subagent mode it also handles any
+   re-dispatch using the workflow's feedback.
 5. **Report** — it writes `<feature>/verification/report.html`, a
    standalone executive summary for human review (inline CSS, no
    dependencies): header (feature, date, `verified/total`, final status), a

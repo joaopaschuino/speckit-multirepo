@@ -45,10 +45,10 @@ def _boolean(default: bool) -> Callable[[Any], bool]:
     return parse
 
 
-def _integer(default: int, *, minimum: int) -> Callable[[Any], int]:
+def _integer(default: int | None, *, minimum: int) -> Callable[[Any], int | None]:
     kind = "a positive integer" if minimum > 0 else "a non-negative integer"
 
-    def parse(value: Any) -> int:
+    def parse(value: Any) -> int | None:
         if _is_blank(value):
             return default
         number = value
@@ -102,6 +102,9 @@ SETTINGS: dict[str, Callable[[Any], Any]] = {
     "repos": _member_ids,
     "command": _text(DEFAULT_COMMAND),
     "model": _text(None),
+    "dispatch": _choice("cli", "external"),
+    "phase": _choice("all", "bundles"),
+    "through_wave": _integer(None, minimum=0),
     "max_concurrency": _integer(1, minimum=1),
     "dispatch_timeout": _integer(3600, minimum=1),
     "verify_retries": _integer(0, minimum=0),
