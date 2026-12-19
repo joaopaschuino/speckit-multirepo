@@ -14,6 +14,13 @@ scripts:
 $ARGUMENTS
 ```
 
+**Removed option:** If the arguments contain a `--report-only` token, **STOP**
+without running any workflow, even if `--auto` is also present. Explain that
+the implementation step now writes `verification/report.html` whenever it
+runs, including when a resume retries implementation. If the report exists
+for the requested feature (or the active feature if none was specified),
+give its absolute path. Do not dispatch or resume anything to find it.
+
 Accepted forms (tokens in any order):
 
 - `<feature-dir>` — the feature to orchestrate, a path under `specs/` (relative to the repo root, e.g. `specs/001-orders`, or absolute). Default: the active feature.
