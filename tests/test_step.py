@@ -1251,6 +1251,34 @@ def test_sequential_dispatch_timeout(workspace_setup, step_module, monkeypatch, 
     assert subprocess.run.__name__ == "run"
 
 
+@pytest.mark.parametrize(
+    ("output", "stderr", "expected_stdout"),
+    [
+        (b"partial stdout \xff", b"partial stderr\n", "partial stdout �"),
+        ("partial stdout", "partial stderr\n", "partial stdout"),
+    ],
+)
+def test_captured_dispatch_timeout_logs_partial_output(
+    workspace_setup, step_module, monkeypatch, dispatch_calls, output, stderr, expected_stdout
+):
+    central, _members, feature = workspace_setup
+
+    def timed_out(_root, _args, kwargs):
+        assert kwargs["stream"] is False
+        raise subprocess.TimeoutExpired("fake-agent", kwargs["timeout"], output=output, stderr=stderr)
+
+    patch_scripted(monkeypatch, dispatch_calls, {S3: timed_out})
+
+    result = run_step(step_module, central, feature, dispatch_timeout=1, max_concurrency=2)
+
+    assert result.status == step_module.StepStatus.FAILED
+    s3 = result.output["results"][0]
+    assert s3["timed_out"] is True
+    log = Path(s3["dispatch_log"]).read_text(encoding="utf-8")
+    assert f"=== stdout\n{expected_stdout}\n=== stderr\npartial stderr\n" in log
+    assert "dispatch timed out after 1s" in log
+
+
 def test_verification_command_timeout(workspace_setup, step_module, monkeypatch, dispatch_calls):
     central, members, feature = workspace_setup
     (feature / "tasks" / "s3.md").write_text(verified_tasks("slow: `sleep 30`"), encoding="utf-8")

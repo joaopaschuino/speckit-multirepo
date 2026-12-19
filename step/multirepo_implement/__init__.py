@@ -1093,8 +1093,8 @@ class MultiRepoImplementStep(StepBase):
                     timeout=timeout,
                     stream=stream,
                 )
-        except subprocess.TimeoutExpired:
-            dispatch["timed_out"] = True
+        except subprocess.TimeoutExpired as exc:
+            dispatch.update(timed_out=True, stdout=exc.stdout, stderr=exc.stderr)
         except Exception as exc:  # noqa: BLE001 -- aggregate per member
             result["error"] = f"{type(exc).__name__}: {exc}"
 
@@ -1117,6 +1117,8 @@ class MultiRepoImplementStep(StepBase):
                     log.write(f"[{result['error']}]\n")
                 for stream_name in ("stdout", "stderr"):
                     output = dispatch.get(stream_name) or ""
+                    if isinstance(output, bytes):
+                        output = output.decode("utf-8", errors="replace")
                     log.write(f"=== {stream_name}\n")
                     log.write(output if not output or output.endswith("\n") else output + "\n")
         except OSError as exc:
