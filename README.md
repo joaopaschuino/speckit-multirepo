@@ -736,7 +736,8 @@ with three modes:
   graph is human knowledge; interactively it asks, headlessly it writes the
   graph empty with a warning
 - *Audit* (manifest exists): per-member readiness from `multirepo-check`
-  (manual checks if that workflow is not installed), drift detection
+  (manual checks if the workflow is not installed or the active feature
+  directory is missing), drift detection
   (undeclared Spec Kit projects), and confirmed additions only — existing
   entries and their dependencies are never modified, except that a missing
   `url` is filled from the member's `origin` remote after confirmation

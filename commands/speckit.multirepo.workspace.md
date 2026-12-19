@@ -57,7 +57,7 @@ This repository is the **central specs repository** of a multirepo workspace. Th
 
 1. Read `.specify/workspace.yml` (same checks as the orchestrator: schema, ids, known dependencies, acyclic `depends_on` graph, `communicates_with` referencing known members other than itself — cycles there are allowed). If it is invalid, report the parser error and stop.
 
-2. **Get readiness from the workflow**: run `specify workflow run multirepo-check --json` from the repo root. The JSON on stdout is the run outcome; take its `run_id` and read `.specify/workflows/runs/<run_id>/state.json` → `.step_results.check.output`. Use `members` (one entry per declared member, keyed by `repo`, with `status`, `reason`, `participant`), `waves`, `not_ready`, and `missing` as the source of readiness and dispatch planning. Show all declared members, including held members and nonparticipants. If the check fails for a reason other than the workflow not being installed, report the error and stop.
+2. **Get readiness from the workflow**: run `specify workflow run multirepo-check --json` from the repo root. The JSON on stdout is the run outcome; on success, take its `run_id` and read `.specify/workflows/runs/<run_id>/state.json` → `.step_results.check.output`. Use `members` (one entry per declared member, keyed by `repo`, with `status`, `reason`, `participant`), `waves`, `not_ready`, and `missing` as the source of readiness and dispatch planning. Show all declared members, including held members and nonparticipants. If the workflow is not installed or the run fails with `Feature directory not found`, use the manual fallback below. For any other failure, report the error and stop.
 
    Format the results for the user:
 
@@ -69,7 +69,7 @@ This repository is the **central specs repository** of a multirepo workspace. Th
    - Use the workflow's readiness fields for Cloned, Initialized, Integration, Constitution and Status; include `reason` where applicable. Do not infer a result for a check that the workflow did not perform.
    - *URL*: the manifest's `url`; when it is missing and the member exists, the member's `origin` remote marked *(suggested)* — only if the member path is the top level of its own git repository (same rule as Mode 1; never for mono-repo subdirectories)
 
-   **Fallback only if `multirepo-check` is not installed**: check each declared member manually. *Cloned* means the member `path` exists; *Initialized* means `<path>/.specify` exists; *Integration* is the manifest's `integration` or `<path>/.specify/integration.json`; *Constitution* checks that the manifest's `constitution` file exists in this repository. Map failures to not cloned / not initialized / no integration / constitution missing.
+   **Manual fallback**: check each declared member manually. *Cloned* means the member `path` exists; *Initialized* means `<path>/.specify` exists; *Integration* is the manifest's `integration` or `<path>/.specify/integration.json`; *Constitution* checks that the manifest's `constitution` file exists in this repository. Map failures to not cloned / not initialized / no integration / constitution missing. In the report, say why the fallback was used. For `Feature directory not found`, name the stale active feature path from the error and explain that it does not exist in the current checkout.
 
 3. **Detect drift**: repeat the Mode 1 discovery scan; list Spec Kit projects found by that scan that are **not** declared in the manifest as "undeclared candidates".
 

@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Workspace audit takes its readiness results from `multirepo-check`,
-  with manual checks as a fallback when the workflow is not installed.
+  with manual checks as a fallback when the workflow is not installed
+  or the active feature points to a missing directory.
 - The implementation step writes both verification reports, including
   `verification/report.html`, on initial execution and when retried by
   `specify workflow resume`. The chat orchestrator reports the HTML
