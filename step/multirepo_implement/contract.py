@@ -93,6 +93,7 @@ class MemberResult(TypedDict):
     status: ResultStatus
     exit_code: int | None
     attempts: NotRequired[int]
+    dispatch_log: NotRequired[str]
     verification: NotRequired[VerificationOutcome | None]
     error: NotRequired[str]
     reason: NotRequired[str]

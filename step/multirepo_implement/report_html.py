@@ -68,6 +68,8 @@ def write_report_html(
     rows: list[str] = []
     attention: list[str] = []
     sources = [f"{VERIFICATION_DIR}/report.md"]
+    if (events_path := report_path.with_name("events.jsonl")).is_file():
+        sources.append(f"{VERIFICATION_DIR}/{events_path.name}")
     for result in results:
         repo = result["repo"]
         status = result["status"]
@@ -86,6 +88,8 @@ def write_report_html(
         log_path = report_path.with_name(f"{repo}.log")
         feedback_path = report_path.with_name(f"{repo}.feedback.md")
         sources.extend(f"{VERIFICATION_DIR}/{p.name}" for p in (log_path, feedback_path) if p.is_file())
+        if (dispatch_log := result.get("dispatch_log")) and (dispatch_path := Path(dispatch_log)).is_file():
+            sources.append(f"{VERIFICATION_DIR}/{dispatch_path.name}")
         if checks:
             try:
                 feedback = feedback_path.read_text(encoding="utf-8")

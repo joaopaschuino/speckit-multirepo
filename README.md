@@ -382,7 +382,7 @@ Output (usable in later steps / gates via `{{ steps.implement.output.* }}`):
 `command` (the dispatched command), `workspace` (the workspace id),
 `feature`, `waves` (list of member-id lists), `results` (per-member
 `repo`, `wave`, `status` completed|failed|skipped|missing|not-ready,
-`exit_code`, `tasks_file`, `attempts`, `timed_out`, and `verification` —
+`exit_code`, `tasks_file`, `attempts`, `timed_out`, `dispatch_log` (when dispatched), and `verification` —
 `status` verified|incomplete|failed|skipped plus each command's `exit_code`,
 `expected_exit`, `status`, and log tail), `failed`, `missing`, `not_ready`,
 `stopped_after_wave` (index of the wave after which a failure halted the
