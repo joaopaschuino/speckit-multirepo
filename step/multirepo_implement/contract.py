@@ -18,6 +18,7 @@ ReadinessStatus = Literal[
     "no-integration",
     "unknown-integration",
     "no-dispatch",
+    "command-missing",
     "constitution-missing",
 ]
 

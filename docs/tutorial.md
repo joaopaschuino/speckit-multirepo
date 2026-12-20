@@ -187,9 +187,11 @@ task file, and the `verification` result of the task file's
 `## Verification` commands), and `failed`. The orchestration page's Status
 column shows `verified` / `failed` per member, and
 `specs/<feature>/verification/` holds each member's check log plus the
-`report.md` the review gate displayed. In each member, `git status` shows
-the changes; in the central feature directory, the task checkboxes are
-marked.
+`report.md` the review gate displayed. Open `report.html` in the same
+directory for the standalone executive summary (the step records its path
+in `verification_report_html`). Both reports refresh when a resume
+retries implementation. In each member, `git status` shows the changes;
+in the central feature directory, the task checkboxes are marked.
 
 ## 7. Break it and resume it
 

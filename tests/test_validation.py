@@ -249,7 +249,7 @@ def test_step_execute_rejects_unsafe_command_before_dispatch(tmp_path, monkeypat
     step_module = load_step_package()
     central = write_workspace(tmp_path, members=[{"id": "s3", "path": "repo-s3"}])
     make_member(tmp_path, "s3")
-    feature = make_feature(central, task_files={"s3": ""})
+    feature = make_feature(central, task_files={"s3": "- [ ] T001 implement\n"})
     calls: list = []
     import specify_cli.integrations as integrations_module
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -62,9 +63,7 @@ def central(tmp_path, fake_agent, monkeypatch):
     # per test via the environment.
     for member_id in ("s3", "lambda"):
         member = tmp_path / f"repo-{member_id}"
-        (member / ".specify" / "integration.json").write_text(
-            json.dumps({"integration": "claude"}), encoding="utf-8"
-        )
+        set_up_claude_member(member)
     feature = make_feature(
         root,
         task_files={"s3": "- [ ] s3 task\n", "lambda": "- [ ] lambda task\n"},
@@ -72,6 +71,20 @@ def central(tmp_path, fake_agent, monkeypatch):
     monkeypatch.setenv("SPECKIT_WORKFLOW_RUN_ID", RUN_ID)
     monkeypatch.chdir(root)
     return root, feature, lambda_repo
+
+
+def set_up_claude_member(member: Path, *, install_command: bool = True) -> None:
+    specify = member / ".specify"
+    specify.mkdir(parents=True, exist_ok=True)
+    (specify / "integration.json").write_text(json.dumps({"integration": "claude"}), encoding="utf-8")
+    if install_command:
+        install_claude_command(member)
+
+
+def install_claude_command(root: Path) -> None:
+    skill = root / ".claude" / "skills" / "speckit-multirepo-implement"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("# Implement\n", encoding="utf-8")
 
 
 def invoke_specify(argv):
@@ -91,8 +104,8 @@ def read_agent_log(log: Path) -> list[dict[str, str]]:
     return records
 
 
-def read_run_state(central: Path) -> dict:
-    state_path = central / ".specify" / "workflows" / "runs" / RUN_ID / "state.json"
+def read_run_state(central: Path, run_id: str = RUN_ID) -> dict:
+    state_path = central / ".specify" / "workflows" / "runs" / run_id / "state.json"
     return json.loads(state_path.read_text(encoding="utf-8"))
 
 
@@ -154,6 +167,11 @@ def test_install_run_and_resume(central):
     assert per_repo["s3"]["status"] == "completed"
     assert per_repo["lambda"]["status"] == "failed"
     assert implement["output"]["waves"] == [["s3"], ["lambda"]]
+    html_path = feature / "verification" / "report.html"
+    assert implement["output"]["verification_report_html"] == str(html_path)
+    html = html_path.read_text(encoding="utf-8")
+    assert "Implementation: <span class=\"badge fail\">failed</span>" in html
+    assert "<h3>lambda</h3>" in html
 
     # -- resume after fixing the member: run completes ---------------------
     (lambda_repo / "fail-agent").unlink()
@@ -165,6 +183,11 @@ def test_install_run_and_resume(central):
     implement = state["step_results"]["implement"]
     per_repo = {r["repo"]: r for r in implement["output"]["results"]}
     assert all(r["status"] == "completed" for r in per_repo.values())
+    assert implement["output"]["verification_report_html"] == str(html_path)
+    html = html_path.read_text(encoding="utf-8")
+    assert "Implementation: <span class=\"badge ok\">completed</span>" in html
+    assert "Nothing requires attention." in html
+    assert f"specify workflow status {RUN_ID}" in html
     # The resumed dispatch re-ran s3 too (idempotent no-op expectation) and
     # then lambda.
     log = read_agent_log(Path(os.environ["FAKE_AGENT_LOG"]))
@@ -202,6 +225,37 @@ def test_multirepo_check_reports_without_dispatch(central):
     assert members["s3"]["integration"] == "claude"
     assert members["s3"]["constitution"].endswith("constitutions/s3.md")
     assert members["lambda"]["status"] == "ready"
+
+
+def test_command_missing_is_reported_and_blocks_dispatch(central, fake_agent, monkeypatch):
+    root, feature, lambda_repo = central
+    install_components()
+    (lambda_repo / ".claude" / "skills" / "speckit-multirepo-implement" / "SKILL.md").unlink()
+
+    result = invoke_specify(
+        ["workflow", "run", "multirepo-check", "-i", f"feature={feature.relative_to(root).as_posix()}"]
+    )
+    assert result.exit_code == 0, result.output
+    output = read_run_state(root)["step_results"]["check"]["output"]
+    members = {member["repo"]: member for member in output["members"]}
+    assert members["s3"]["status"] == "ready"
+    assert members["lambda"]["status"] == "command-missing"
+    reason = members["lambda"]["reason"]
+    assert "speckit.multirepo.implement" in reason
+    assert "specify extension add multirepo" in reason
+    assert output["waves"] == [["s3"]]
+    assert output["missing"] == []
+    assert not fake_agent.exists()
+
+    run_id = f"{RUN_ID}-implement"
+    monkeypatch.setenv("SPECKIT_WORKFLOW_RUN_ID", run_id)
+    result = run_multirepo(root, feature, "missing=skip")
+    assert result.exit_code == 1, result.output
+    assert not fake_agent.exists()
+    state = read_run_state(root, run_id)
+    implement = state["step_results"]["implement"]
+    assert implement["status"] == "failed"
+    assert f"lambda: {reason}" in implement["error"]
 
 
 def test_mistyped_dry_run_input_fails_without_dispatch(central):
@@ -292,8 +346,12 @@ def test_extension_installs_and_registers_commands(tmp_path, fake_agent, monkeyp
     assert result.exit_code == 0, result.output
 
     assert (member / ".specify" / "extensions" / "multirepo" / "extension.yml").is_file()
+    installed_readme = member / ".specify" / "extensions" / "multirepo" / "README.md"
+    assert "### Who runs what, where" in installed_readme.read_text(encoding="utf-8")
     skills = member / ".claude" / "skills"
     assert (skills / "speckit-multirepo-implement").exists()
+    worker_prompt = (skills / "speckit-multirepo-implement" / "SKILL.md").read_text(encoding="utf-8")
+    assert "## Direct execution (headless mode)" in worker_prompt
     assert (skills / "speckit-multirepo-tasks").exists()
     assert (skills / "speckit-multirepo-help").exists()
     assert (skills / "speckit-multirepo-domain").exists()
@@ -372,13 +430,18 @@ def test_verification_retry_status_and_review_gate(central):
     assert "| lambda | completed | verified | 2 | — |" in (
         feature / "verification" / "report.md"
     ).read_text(encoding="utf-8")
+    html_path = feature / "verification" / "report.html"
+    assert output["verification_report_html"] == str(html_path)
+    assert "2/2 members verified" in html_path.read_text(encoding="utf-8")
 
 
 def test_verification_failure_fails_run_without_retries(central):
     root, feature, _lambda_repo = central
     install_components()
     (feature / "tasks" / "s3.md").write_text(
-        "- [ ] s3 task\n\n## Verification\n\n- test: `exit 1`\n", encoding="utf-8"
+        "- [ ] s3 task\n\n## Verification\n\n- test: `exit 1`\n"
+        "- context: `printf '%s\\n' 'setup banner' 'FAIL <script>&' 'error: \"bad\"'; exit 1`\n",
+        encoding="utf-8",
     )
 
     result = run_multirepo(root, feature)
@@ -391,6 +454,11 @@ def test_verification_failure_fails_run_without_retries(central):
     assert s3["status"] == "failed"
     assert s3["verification"]["status"] == "failed"
     assert (feature / "verification" / "s3.log").is_file()
+    html = (feature / "verification" / "report.html").read_text(encoding="utf-8")
+    assert "expected exit 0 · got 1" in html
+    assert '<pre>FAIL &lt;script&gt;&amp;\nerror: &quot;bad&quot;</pre>' in html
+    assert "setup banner" not in html
+    assert "verification/s3.feedback.md" in html
 
 
 @pytest.mark.parametrize(
@@ -452,6 +520,7 @@ def test_external_bundle_preview_and_wave_scoped_verification(central):
     root, feature, lambda_repo = central
     s3_repo = root / "repo-s3"
     (s3_repo / ".specify" / "integration.json").unlink()
+    (lambda_repo / ".claude" / "skills" / "speckit-multirepo-implement" / "SKILL.md").unlink()
     install_components()
 
     check = invoke_specify([
@@ -461,8 +530,8 @@ def test_external_bundle_preview_and_wave_scoped_verification(central):
     assert check.exit_code == 0, check.output
     output = read_run_state(root)["step_results"]["check"]["output"]
     assert output["waves"] == [["s3"], ["lambda"]]
-    assert output["members"][0]["status"] == "ready"
-    assert output["members"][0]["participant"] is True
+    assert {m["repo"]: m["status"] for m in output["members"]} == {"s3": "ready", "lambda": "ready"}
+    assert all(member["participant"] for member in output["members"])
 
     for member_id in ("s3", "lambda"):
         (feature / "tasks" / f"{member_id}.md").write_text(
@@ -482,6 +551,8 @@ def test_external_bundle_preview_and_wave_scoped_verification(central):
     verification_dir.mkdir()
     report = verification_dir / "report.md"
     report.write_text("Previous verification report\n", encoding="utf-8")
+    html_report = verification_dir / "report.html"
+    html_report.write_text("<p>Previous verification report</p>\n", encoding="utf-8")
 
     preview = run_multirepo(root, feature, "dispatch=external", "phase=bundles")
     assert preview.exit_code == 0, preview.output
@@ -489,6 +560,7 @@ def test_external_bundle_preview_and_wave_scoped_verification(central):
     assert output["dry_run"] is True
     assert output["verification"] == {}
     assert output["verification_report"] == ""
+    assert output["verification_report_html"] == ""
     assert [member["repo"] for member in output["results"]] == ["s3", "lambda"]
     for member in output["results"]:
         bundle = feature / "governance" / f"{member['repo']}.md"
@@ -498,8 +570,9 @@ def test_external_bundle_preview_and_wave_scoped_verification(central):
     assert "# s3 type rules" in (feature / "governance" / "s3.md").read_text(encoding="utf-8")
     assert not (s3_repo / "checked").exists()
     assert not (lambda_repo / "checked").exists()
-    assert list(verification_dir.iterdir()) == [report]
+    assert set(verification_dir.iterdir()) == {report, html_report}
     assert report.read_text(encoding="utf-8") == "Previous verification report\n"
+    assert html_report.read_text(encoding="utf-8") == "<p>Previous verification report</p>\n"
     assert page.read_bytes() == previous_page
 
     first = run_multirepo(root, feature, "dispatch=external", "through_wave=0")
@@ -520,6 +593,8 @@ def test_external_bundle_preview_and_wave_scoped_verification(central):
     assert final.exit_code == 0, final.output
     output = read_run_state(root)["step_results"]["implement"]["output"]
     assert output["verification"] == {"s3": "verified", "lambda": "verified"}
+    assert output["verification_report_html"] == str(html_report)
+    assert "2/2 members verified" in html_report.read_text(encoding="utf-8")
     assert (lambda_repo / "checked").exists()
     assert not Path(os.environ["FAKE_AGENT_LOG"]).exists()
 
@@ -592,7 +667,7 @@ def test_external_precheck_uses_skip_completed_without_changing_run_artifacts(
     verification_dir = feature / "verification"
     verification_dir.mkdir()
     originals = {verification_dir / name: f"Previous {name}\n" for name in (
-        "report.md", "lambda.log", "lambda.feedback.md",
+        "report.md", "report.html", "lambda.log", "lambda.feedback.md",
     )}
     for path, contents in originals.items():
         path.write_text(contents, encoding="utf-8")
@@ -602,6 +677,7 @@ def test_external_precheck_uses_skip_completed_without_changing_run_artifacts(
     output = read_run_state(root)["step_results"]["implement"]["output"]
     assert output["dry_run"] is True
     assert output["verification_report"] == ""
+    assert output["verification_report_html"] == ""
     assert output["waves"] == [["s3"], ["lambda"]]
     member, = output["results"]
     assert member["repo"] == "lambda"
@@ -688,7 +764,7 @@ def test_contract_check_member_runs_after_producer(central):
 
 
 def test_monorepo_members_are_subdirectories(tmp_path, fake_agent, monkeypatch):
-    """Mono-repo: the root is central, members are subdirectories of it."""
+    """Mono-repo: members dispatch using the command installed at the Git root."""
     from conftest import make_feature
 
     root = tmp_path / "mono"
@@ -701,12 +777,10 @@ def test_monorepo_members_are_subdirectories(tmp_path, fake_agent, monkeypatch):
             {"id": "web", "path": members["web"], "depends_on": ["api"]},
         ],
     )
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    install_claude_command(root)
     for rel in members.values():
-        specify = root / rel / ".specify"
-        specify.mkdir(parents=True)
-        (specify / "integration.json").write_text(
-            json.dumps({"integration": "claude"}), encoding="utf-8"
-        )
+        set_up_claude_member(root / rel, install_command=False)
     feature = make_feature(
         root,
         task_files={
@@ -736,8 +810,6 @@ def test_monorepo_members_are_subdirectories(tmp_path, fake_agent, monkeypatch):
 
 def test_multirepo_bootstrap_clones_missing_members(central, tmp_path):
     """The bootstrap workflow clones an absent member from its manifest url."""
-    import subprocess
-
     root, _feature, _lambda_repo = central
     remote = tmp_path / "remotes" / "glue"
     remote.mkdir(parents=True)

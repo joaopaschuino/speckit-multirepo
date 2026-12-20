@@ -153,8 +153,8 @@ it:
 
 If the install fails or a trust prompt is declined, 0.x is left in place and
 working, and re-running the script retries the upgrade.
-Old runs remain under `.specify/workflows/runs/` but `--report-only` ignores
-them. Re-run `specify workflow run multirepo-check` to verify.
+Old runs remain under `.specify/workflows/runs/`.
+Re-run `specify workflow run multirepo-check` to verify.
 
 If your `PATH` carries a `specify` older than 1.1.0, point the script at the
 right binary: `SPECIFY_BIN=/path/to/specify ./install.sh …`.
@@ -357,7 +357,7 @@ of its own git repository, never for mono-repo subdirectories — and
 - id: implement
   type: multirepo-implement
   feature: "specs/001-my-feature"   # default: active feature
-  repos: [s3, lambda]               # default: members with a tasks file
+  repos: [s3, lambda]               # default: members with tasks or verification
   command: speckit.multirepo.implement
   max_concurrency: 1                # per-wave parallelism (captured output)
   dispatch_timeout: 3600            # seconds, every dispatch (sequential and parallel) and every check
@@ -392,8 +392,9 @@ Output (usable in later steps / gates via `{{ steps.implement.output.* }}`):
 `stopped_after_wave` (index of the wave after which a failure halted the
 run, or null), `verification` (member id → verified|incomplete|failed|skipped),
 `verification_summary` (one line), `verification_report` (path of the
-Markdown report the review gate shows), and `members` (the readiness
-report; every declared member on dry runs, with `status`, `reason`,
+Markdown report the review gate shows), `verification_report_html` (path
+of the standalone HTML report, or empty if not written), and `members`
+(the readiness report; every declared member on dry runs, with `status`, `reason`,
 `integration`, `constitution`, `domain`, `communicates_with`, `participant`,
 and `verify_only`). Dry runs also return `dry_run` (true) and `topology`, a
 Mermaid flowchart of the workspace's domains, dependency edges, and
@@ -458,9 +459,11 @@ A member that fails verification is `failed` like a failed dispatch:
 `stop_on_failure` halts before the next wave and `workflow resume` retries
 it. With `skip_completed`, a fully checked-off task file is no longer taken
 at its word: its checks run first, and the agent is re-dispatched (with
-feedback) if they fail. The run's summary lands in
-`<feature>/verification/report.md`, which the `multirepo` workflow's
-review gate displays.
+feedback) if they fail. The step writes `<feature>/verification/report.md`,
+which the `multirepo` workflow's review gate displays, and a standalone
+executive summary in `<feature>/verification/report.html`. Both reports
+are refreshed when `specify workflow resume <run-id>` retries the
+implementation step.
 
 **Dispatching subsets — `ready: false`.** A task file starting with YAML
 front matter
@@ -471,9 +474,9 @@ ready: false
 ---
 ```
 
-is held back (`status: not-ready`, listed in `not_ready`), and so is every
-participant that depends on it; the rest of the feature dispatches. Remove
-the flag and re-run to dispatch the remainder.
+is held back (`status: not-ready`, listed in `not_ready`), even if the file
+contains no tasks or verification. Its dependents are also held; the rest
+of the feature dispatches. Remove the flag and re-run to dispatch the remainder.
 
 ### Cross-repo contract checks — verification-only members
 
@@ -570,7 +573,7 @@ always receives the current rules.
 /speckit.multirepo.tasks
 
 # implementation + validation from the agent chat (pre-flight, dispatch,
-# verification, gates relayed in the chat, verification/report.html)
+# verification, gates relayed in the chat, link to the step's HTML report)
 /speckit-multirepo-orchestrate specs/001-my-feature        # or: … --auto
 
 # or drive the workflow from the terminal (interactive gates)
@@ -605,9 +608,9 @@ in-session member dispatch. `--subagent` cannot be combined with
    It never generates spec, plan, or tasks.
 2. **Pre-flight** — `specify workflow run multirepo-check --json`; any
    participant in `no-dispatch` / `no-integration` / `unknown-integration` /
-   `constitution-missing` is reported with its fix and nothing is
-   dispatched. Subagent mode checks checkout and governance readiness but
-   does not require a headless integration.
+   `command-missing` / `constitution-missing` is reported with its fix and
+   nothing is dispatched. Subagent mode checks checkout and governance readiness
+   but does not require a headless integration or registered command.
 3. **Dispatch** — `specify workflow run multirepo -i feature=<dir>` in the
    background, polling its output (a dispatch may last up to
    `dispatch_timeout` per member). The `confirm` and `review` gates are
@@ -621,15 +624,14 @@ in-session member dispatch. `--subagent` cannot be combined with
    `verify_retries`, and `verification/<member>.feedback.md` — the command
    reports the outcome per member. In subagent mode it also handles any
    re-dispatch using the workflow's feedback.
-5. **Report** — it writes `<feature>/verification/report.html`, a
-   standalone executive summary for human review (inline CSS, no
-   dependencies): header (feature, date, `verified/total`, final status), a
-   per-member table (status, attempts, failed checks, from
-   `verification/report.md`), a *Requires attention* section with only the
-   failing members — per check, expected vs actual exit and one or two lines
-   of context from `<member>.feedback.md`, never full logs — and a footer
-   with the source files (`report.md`, `<member>.log`,
-   `<member>.feedback.md`) for drill-down. The path is printed in the reply.
+5. **Report** — the command prints the HTML path from the step's
+   `verification_report_html` output. The step's standalone HTML report
+   shows the feature, date, run id, implementation result, and verified
+   count; a per-member table of statuses, attempts and failed checks; and
+   *Requires attention*, with expected vs actual exit and at most two
+   lines of context per failing check. The footer lists sources for a
+   deeper review. The chat reports the final workflow status separately
+   (including the outcome of the review gate).
 
 **Naming convention.** The extension id is `multirepo` (one word), so
 every command is `speckit.multirepo.<name>` — skill
@@ -647,6 +649,61 @@ the current repository and feature state, how waves, resume, and governance
 work. It detects the repository's role before answering, and it is
 read-only: it explains and recommends, never dispatches or edits.
 
+### Who runs what, where
+
+For work that spans repositories, run the standard Spec Kit cycle in the
+central repository: constitution once per project, then `specify` →
+`plan` → `tasks` per feature. Review each before moving on; `clarify`,
+`checklist`, and `analyze` are optional quality gates. Multirepo dispatch
+takes over implementation after `tasks`; where installed, use `converge`
+after implementation until it reports convergence. For an idea that is
+not yet a feature, the optional `assess` extension evaluates evidence
+first (go / needs-clarification / kill). For defects, the optional `bug`
+extension follows assess → fix → test.
+
+| Where | Invocation | What it does |
+|---|---|---|
+| Central, agent chat | `speckit.specify`, `speckit.plan`, `speckit.tasks` | Produces the feature's spec, plan and tasks. |
+| Central, agent chat | `speckit.multirepo.tasks` | Splits tasks into `tasks/<member>.md` and turns root `tasks.md` into the orchestration page. |
+| Central, agent chat | `speckit.multirepo.workspace [audit\|bootstrap]` | Scaffolds or audits the manifest; bootstrap clones missing members with a `url`. |
+| Central, agent chat | `speckit.multirepo.domain [auto\|guided [<member>]]` | Maps runtime communication from member code and writes `.specify/memory/domain.md`. |
+| Central, agent chat | `speckit.multirepo.reverse [auto [<member>...]\|guided [<member>]\|contracts-only]` | Writes evidence-backed baseline specs in `specs/baseline/<member>/` and proposes type constitutions, without editing the manifest. |
+| Central, agent chat | `speckit-multirepo-orchestrate [<feature-dir>] [--auto]` | Runs pre-flight, dispatches split tasks, relays review gates and reports results and the HTML path. Never generates spec, plan or tasks. |
+| Central, terminal | `specify workflow run multirepo -i feature=<dir>` | Dispatches implementation in waves with interactive gates. |
+| Central, terminal | `specify workflow run multirepo-check [--json]` | Reports readiness and waves without dispatching. |
+| Central, terminal | `specify workflow run multirepo-bootstrap [-i dry_run=true]` | Clones missing members from their manifest URLs and git-ignores clones inside the central repo. |
+| Central, terminal | `specify workflow resume <run-id>` | Retries a failed run; completed members are skipped when their checks still pass. |
+| Member, agent chat | `speckit.multirepo.implement` | Implements this member's task slice; normally dispatched headlessly, not typed. |
+
+Use the invocation form registered by your agent integration (for example,
+`speckit-multirepo-tasks` in skills mode or `speckit.multirepo.tasks` otherwise).
+
+### Troubleshooting
+
+- **Tasks are split and you want to implement and validate from chat:** run
+  `speckit-multirepo-orchestrate` in the central repo (use `--auto` to
+  pre-approve gates). The step writes `<feature>/verification/report.html`.
+- **A member failed:** fix it in that member repository, then run
+  `specify workflow resume <run-id>` in the central repo. Checked-off
+  members whose checks still pass are not dispatched again.
+- **A member is not cloned:** run `specify workflow run multirepo-bootstrap`
+  in the central repo (requires the member's manifest `url`), or rerun
+  with `-i missing=skip` to skip local absences, not configuration errors.
+- **Workspace health is unclear:** run `specify workflow run multirepo-check --json`
+  in the central repo and inspect `members` in the check step's run state.
+- **Tasks were not split:** run `speckit.multirepo.tasks` in the central
+  repo. The `after_tasks` hook offers it after `speckit.tasks`.
+- **Dispatch order is wrong:** fix `depends_on` in
+  `.specify/workspace.yml`; dispatch dependencies are never inferred.
+- **Runtime communication is unknown:** run `speckit.multirepo.domain`
+  (`auto` for a full sweep, `guided <member>` to start from one member).
+  See the `topology` output of `multirepo-check`.
+- **Existing code has no baseline specs:** run `speckit.multirepo.reverse`
+  before the first feature (`contracts-only` for interfaces, `auto` for
+  a full draft, or `guided <member>` to turn observed behavior into
+  requirements with the team). If `.specify/memory/domain.md` is absent,
+  run `speckit.multirepo.domain` first; reverse uses its confirmed edges.
+
 ## Workspace check & scaffolding
 
 Two tools keep the workspace healthy as the team grows:
@@ -654,11 +711,19 @@ Two tools keep the workspace healthy as the team grows:
 **`specify workflow run multirepo-check`** — a read-only doctor for the
 workspace. It runs the orchestrator step in `dry_run` mode: every declared
 member is classified (`ready` / `not-cloned` / `not-initialized` /
-`no-integration` / `unknown-integration` / `no-dispatch` /
+`no-integration` / `unknown-integration` / `no-dispatch` / `command-missing` /
 `constitution-missing`), participation is computed against the active
 feature (or the whole workspace when no feature is given), and dispatch
-waves are listed — nothing is dispatched. Use `--json` for a
-machine-readable report:
+waves are listed — nothing is dispatched. With a feature, command
+installation is checked only for participating members with task checkboxes,
+including fully completed tasks. Members without task checkboxes or
+verification are not included in the dispatch waves, even if listed in
+`repos`. Without a feature, installation is checked across the workspace.
+The step looks for the command in the member directory and,
+for a Git checkout, in its ancestors up to and including the Git root.
+If the default implement command is missing, install or re-register the
+multirepo extension with `specify extension add` (see [Install](#install)).
+Use `--json` for a machine-readable report:
 
 ```sh
 run_id=$(specify workflow run multirepo-check --json | jq -r .run_id)
@@ -699,7 +764,9 @@ with three modes:
   `apps-web` / `services-web` — and relative paths). It never invents `depends_on` — the dependency
   graph is human knowledge; interactively it asks, headlessly it writes the
   graph empty with a warning
-- *Audit* (manifest exists): per-member readiness table, drift detection
+- *Audit* (manifest exists): per-member readiness from `multirepo-check`
+  (manual checks if the workflow is not installed or the active feature
+  directory is missing), drift detection
   (undeclared Spec Kit projects), and confirmed additions only — existing
   entries and their dependencies are never modified, except that a missing
   `url` is filled from the member's `origin` remote after confirmation
@@ -841,6 +908,11 @@ Until then, this package is the reference implementation to collect usage
 evidence (integration rework, spec→PR lead time, breaking-change rate) for
 an upstream RFC.
 
+## Security
+
+See [Security notes](SECURITY.md) for Veracode triage of log-forging findings
+in scripts installed by Spec Kit core.
+
 ## Limitations (v1)
 
 - Constitution enforcement still happens through the implementing agent:
@@ -940,4 +1012,3 @@ the stable channel and only moves when a release is published.
 See [CONTRIBUTING.md](CONTRIBUTING.md). The extension installs straight from
 the tag archive; the custom step ships as a dedicated release asset because
 `specify workflow step add --from` expects `step.yml` at the archive root.
-

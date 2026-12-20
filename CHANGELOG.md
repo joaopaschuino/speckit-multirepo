@@ -9,8 +9,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `multirepo-check` reports `command-missing` if the configured command
+  is not installed in the member directory or an ancestor through its Git
+  root. Feature-scoped checks apply only to participating members with
+  assigned tasks, including completed tasks. Members without assigned tasks
+  or verification are not dispatched. A missing command stops the run before
+  dispatch and the error explains how to install it.
 - `speckit.multirepo.orchestrate --subagent` dispatches member agents in the
   host session while the workflow prepares governance and verifies each wave.
+
+### Changed
+
+- `speckit.multirepo.implement` now requires workers to execute tasks directly
+  in headless mode without delegating implementation. Mandatory extension hooks
+  still run as part of the command protocol.
+- Workspace audit takes its readiness results from `multirepo-check`,
+  with manual checks as a fallback when the workflow is not installed
+  or the active feature points to a missing directory.
+- The implementation step writes both verification reports, including
+  `verification/report.html`, on initial execution and when retried by
+  `specify workflow resume`. The chat orchestrator reports the HTML
+  path instead of generating the file.
+- The help command reads the installed README for command and
+  troubleshooting guidance.
+
+### Removed
+
+- The chat orchestrator's `--report-only` mode; resuming a failed
+  implementation now refreshes the HTML automatically.
 
 ## [1.2.0] - 2026-12-16
 

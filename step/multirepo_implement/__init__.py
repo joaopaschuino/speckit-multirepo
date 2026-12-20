@@ -12,7 +12,7 @@ Configuration (all fields optional)::
     - id: implement
       type: multirepo-implement
       feature: "specs/001-my-feature"   # default: active feature
-      repos: [s3, lambda]               # default: members with a tasks file
+      repos: [s3, lambda]               # default: members with tasks or verification
       command: speckit.multirepo.implement
       max_concurrency: 1                # per-wave parallelism (stream=False)
       dispatch_timeout: 3600            # seconds, every dispatch and check
@@ -58,12 +58,16 @@ subsets.
 
 ``dry_run: true`` turns the step into a read-only workspace report: every
 declared member is classified (ready / not-cloned / not-initialized /
-no-integration / unknown-integration / no-dispatch / constitution-missing),
+no-integration / unknown-integration / no-dispatch / command-missing /
+constitution-missing),
 participation and waves are computed, and nothing is dispatched. Each member
 entry also carries its ``domain`` and ``communicates_with`` when declared, and
 ``topology`` holds a Mermaid flowchart of the whole workspace (domains,
 dependency and communication edges). The ``multirepo-check`` workflow wraps
-this mode as a workspace doctor.
+this mode as a workspace doctor. With a feature, members without task
+checkboxes or verification do not participate. Command installation is
+checked for participants with open or completed tasks; without a feature,
+the workspace doctor checks the command for all participants.
 
 ``bootstrap: true`` turns the step into the workspace bootstrap: every
 declared member whose ``path`` does not exist and that has a ``url`` is
@@ -78,8 +82,8 @@ wraps this mode.
 only part of the workspace: participants that are not cloned locally (or not
 initialized) are recorded as ``status: missing`` in the results and the
 ready members are dispatched. Configuration errors (no integration,
-unknown integration, no dispatch support, missing constitution file) still
-fail the run in both modes.
+unknown integration, no dispatch support, missing command or constitution
+file) still fail the run in both modes.
 
 Members may also declare a shared ``constitution`` file (stored in the
 central repository, e.g. ``constitutions/lambda.md``) in
@@ -108,6 +112,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from specify_cli.integrations.base import IntegrationBase
 from specify_cli.workflows.base import StepBase, StepContext, StepResult, StepStatus
 from specify_cli.workflows.expressions import evaluate_expression
 
@@ -120,7 +125,7 @@ from .workspace import (
     topology_mermaid,
     workspace_waves,
 )
-from .bootstrap import BootstrapError, bootstrap_workspace, origin_url
+from .bootstrap import BootstrapError, bootstrap_workspace, git_toplevel, origin_url
 from .contract import (
     MemberEntry,
     MemberResult,
@@ -130,6 +135,7 @@ from .contract import (
     VerificationOutcome,
     VerificationStatus,
 )
+from .report_html import write_report_html
 from .settings import SETTINGS, SettingError, is_expression
 from .tasks import all_tasks_done, has_task_checkboxes, is_marked_ready, open_task_ids
 from .validation import UnsafeArgumentError, validate_command_name, validate_model_name
@@ -177,8 +183,60 @@ _CONFIG_ERROR_STATUSES: tuple[ReadinessStatus, ...] = (
     "no-integration",
     "unknown-integration",
     "no-dispatch",
+    "command-missing",
     "constitution-missing",
 )
+
+
+def _command_search_roots(project_root: Path) -> Iterator[Path]:
+    yield project_root
+    git_root = git_toplevel(project_root)
+    if git_root is None or git_root == project_root or not project_root.is_relative_to(git_root):
+        return
+    for parent in project_root.parents:
+        yield parent
+        if parent == git_root:
+            return
+
+
+def _command_installed(integration: IntegrationBase, project_root: Path, command: str) -> bool:
+    registrar = integration.registrar_config or {}
+    directory = registrar.get("dir")
+    suffix = registrar.get("extension")
+    if not directory or not suffix:
+        return False
+
+    stem = command.removeprefix("speckit.")
+    if suffix != "/SKILL.md" and integration.is_skills_mode(project_root=project_root):
+        directory = (integration.config or {}).get("folder") or ".agents"
+        directory = Path(directory) / "skills"
+        suffix = "/SKILL.md"
+
+    if suffix == "/SKILL.md":
+        name = "speckit-" + stem.replace(".", "-")
+    else:
+        name = "speckit." + stem
+        formatter = registrar.get("format_name")
+        if formatter is not None:
+            name = formatter(name)
+
+    if registrar.get("home_scoped"):
+        if not (project_root / registrar["detect_dir"]).is_dir():
+            return False
+        parts = stem.split(".")
+        if len(parts) > 1:
+            manifest = project_root / ".specify" / "extensions" / parts[0] / "extension.yml"
+            if not manifest.is_file():
+                return False
+    directory = Path(directory).expanduser()
+    roots = (project_root,) if directory.is_absolute() else _command_search_roots(project_root)
+    for root in roots:
+        destination = root / directory
+        if not destination.exists() and (legacy := registrar.get("legacy_dir")):
+            destination = root / legacy
+        if (destination / f"{name}{suffix}").is_file():
+            return True
+    return False
 
 
 class MultiRepoImplementStep(StepBase):
@@ -290,42 +348,55 @@ class MultiRepoImplementStep(StepBase):
                 ),
             )
 
-        # 3. Participating members (all declared members on a feature-less
+        # 3. Select members (all declared members on a feature-less
         # dry run — the workspace-level readiness report).
-        participants = self._participants(workspace, settings, feature_dir)
-        if not participants and not settings["dry_run"]:
-            return StepResult(
-                status=StepStatus.FAILED,
-                output=output,
-                error=(
-                    "No workspace members participate in this feature. Give "
-                    "the step's 'repos' setting a member id list, or create "
-                    "each member's task file under the feature directory "
-                    "(run /speckit.multirepo.tasks in the central repository)."
-                ),
-            )
+        candidates = self._candidate_members(workspace, settings, feature_dir)
 
         # Task files drive verification-only members and ``ready: false``
         # holds; both need the feature directory.
         task_texts = {
             member.id: self._read_tasks(feature_dir / member.tasks_file)
-            for member in participants
+            for member in candidates
             if feature_dir is not None
+        }
+        held = self._held_members(workspace, candidates, task_texts)
+        members_with_tasks = {
+            member_id for member_id, text in task_texts.items() if has_task_checkboxes(text)
         }
         verify_only = {
             member_id
             for member_id, text in task_texts.items()
-            if parse_verification(text) is not None and not has_task_checkboxes(text)
+            if member_id not in members_with_tasks and parse_verification(text) is not None
         }
-        held = self._held_members(workspace, participants, task_texts)
-
+        participants = [
+            member for member in candidates
+            if feature_dir is None or member.id in members_with_tasks or member.id in verify_only
+        ]
+        if not participants and not held and not settings["dry_run"]:
+            return StepResult(
+                status=StepStatus.FAILED,
+                output=output,
+                error=(
+                    "No workspace members participate in this feature. Add tasks or a "
+                    "Verification section to a selected member's task file "
+                    "(run /speckit.multirepo.tasks in the central repository)."
+                ),
+            )
         # 4. Member readiness classification (filesystem + integration).
         if settings["dry_run"]:
             classify_scope = list(workspace.members)
         else:
             classify_scope = [m for m in participants if m.id not in held]
-        report = self._classify_members(classify_scope, workspace.root, verify_only, external)
+
         participant_ids = {member.id for member in participants}
+        report = self._classify_members(
+            classify_scope,
+            workspace.root,
+            settings["command"],
+            command_check_ids=participant_ids if feature_dir is None else members_with_tasks,
+            verify_only=verify_only,
+            external=external,
+        )
         output["members"] = []
         for member in classify_scope:
             classified = report[member.id]
@@ -388,6 +459,7 @@ class MultiRepoImplementStep(StepBase):
             output["verification"] = {}
             output["verification_summary"] = "dry run: nothing dispatched or verified"
             output["verification_report"] = ""
+            output["verification_report_html"] = ""
             return StepResult(status=StepStatus.COMPLETED, output=output)
 
         # Configuration errors abort in every mode: they are manifest/setup
@@ -479,7 +551,7 @@ class MultiRepoImplementStep(StepBase):
                     "exit_code": None,
                 }
             )
-        for member in participants:
+        for member in candidates:
             if member.id in held:
                 results.append(
                     {
@@ -500,19 +572,32 @@ class MultiRepoImplementStep(StepBase):
         output["stopped_after_wave"] = stopped_after_wave
         verification = {r["repo"]: v["status"] for r in results if (v := r.get("verification"))}
         output["verification"] = verification
-        if bundles_only:
-            output["verification_summary"] = "bundle preview: nothing dispatched or verified"
-            output["verification_report"] = ""
-        else:
-            output["verification_summary"] = self._verification_summary(verification)
-            output["verification_report"] = ""
-            if not precheck:
-                try:
-                    output["verification_report"] = str(
-                        write_report(feature_dir / VERIFICATION_DIR / "report.md", feature_dir, results)
+        output["verification_summary"] = (
+            "bundle preview: nothing dispatched or verified" if bundles_only
+            else self._verification_summary(verification)
+        )
+        output["verification_report"] = ""
+        output["verification_report_html"] = ""
+        if not preview:
+            try:
+                output["verification_report"] = str(
+                    write_report(feature_dir / VERIFICATION_DIR / "report.md", feature_dir, results)
+                )
+            except OSError:
+                pass
+            try:
+                output["verification_report_html"] = str(
+                    write_report_html(
+                        feature_dir / VERIFICATION_DIR / "report.html",
+                        feature_dir,
+                        results,
+                        waves,
+                        stopped_after_wave,
+                        context.run_id,
                     )
-                except OSError:
-                    pass
+                )
+            except OSError:
+                pass
 
         if failed:
             summary = ", ".join(
@@ -572,31 +657,31 @@ class MultiRepoImplementStep(StepBase):
     @staticmethod
     def _held_members(
         workspace: Workspace,
-        participants: list[Member],
+        candidates: list[Member],
         task_texts: dict[str, str],
     ) -> dict[str, str]:
         """Members held back by ``ready: false``, with the reason.
 
         A member whose task file front matter sets ``ready: false`` is held,
-        and so is every participant depending on it, directly or through
-        another held participant — a consumer or contract check never runs
+        and so is every candidate depending on it, directly or through
+        another held candidate — a consumer or contract check never runs
         ahead of a producer that was deliberately left out.
         """
-        participant_ids = {member.id for member in participants}
+        candidate_ids = {member.id for member in candidates}
         held = {
-            member_id: "task file front matter sets 'ready: false'"
-            for member_id, text in task_texts.items()
-            if not is_marked_ready(text)
+            member.id: "task file front matter sets 'ready: false'"
+            for member in candidates
+            if not is_marked_ready(task_texts.get(member.id, ""))
         }
         graph = {member.id: member.depends_on for member in workspace.members}
         changed = True
         while changed:
             changed = False
-            for member in participants:
+            for member in candidates:
                 if member.id in held:
                     continue
                 blockers = sorted(
-                    dep for dep in graph[member.id] if dep in held and dep in participant_ids
+                    dep for dep in graph[member.id] if dep in held and dep in candidate_ids
                 )
                 if blockers:
                     held[member.id] = f"depends on not-ready member(s): {', '.join(blockers)}"
@@ -629,7 +714,7 @@ class MultiRepoImplementStep(StepBase):
         return f"exit {result['exit_code']}"
 
     @staticmethod
-    def _participants(
+    def _candidate_members(
         workspace: Workspace,
         settings: dict[str, Any],
         feature_dir: Path | None,
@@ -640,14 +725,16 @@ class MultiRepoImplementStep(StepBase):
             # No active feature (feature-less dry run): report the whole
             # declared workspace.
             return list(workspace.members)
-        # Auto-detection: a member participates when its task file exists in
-        # the central feature directory.
+        # Auto-detection starts with members that have a local feature task file.
         return [m for m in workspace.members if (feature_dir / m.tasks_file).is_file()]
 
     @staticmethod
     def _classify_members(
         members: list[Member],
         workspace_root: Path,
+        command: str,
+        *,
+        command_check_ids: set[str],
         verify_only: set[str] | frozenset[str] = frozenset(),
         external: bool = False,
     ) -> dict[str, Readiness]:
@@ -655,9 +742,10 @@ class MultiRepoImplementStep(StepBase):
 
         Returns ``{member_id: {"status", "integration", "reason"}}`` with
         statuses ``ready``, ``not-cloned``, ``not-initialized``,
-        ``no-integration``, ``unknown-integration``, ``no-dispatch``, and
-        ``constitution-missing``. ``ready`` entries carry the resolved
-        integration key; every other entry carries an actionable reason.
+        ``no-integration``, ``unknown-integration``, ``no-dispatch``,
+        ``command-missing``, and ``constitution-missing``. ``ready`` entries
+        carry the resolved integration key; every other entry carries an
+        actionable reason.
         Verification-only members dispatch no agent, so only their path has
         to exist (it may be a plain repository, e.g. a contracts repo).
         External dispatch needs a Spec Kit project and governance, but no
@@ -743,6 +831,21 @@ class MultiRepoImplementStep(StepBase):
                 continue
 
             entry["integration"] = key
+            if member.id in command_check_ids and not _command_installed(impl, member.path, command):
+                entry["status"] = "command-missing"
+                reason = f"command {command!r} is not installed for integration {key!r} in {member.path}"
+                if command.removeprefix("speckit.").startswith("multirepo."):
+                    reason += (
+                        "; install or re-register the multirepo extension in the member repository "
+                        "with 'specify extension add multirepo --from <extension-zip-url>' "
+                        "(use --force if already installed)"
+                    )
+                else:
+                    reason += (
+                        "; install the configured command in the member repository "
+                        "(for extension commands, use 'specify extension add')"
+                    )
+                entry["reason"] = reason
             report[member.id] = entry
         return report
 

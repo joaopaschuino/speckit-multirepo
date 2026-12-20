@@ -32,6 +32,7 @@ from .validation import (
 from .workspace import Member, Workspace
 
 GITIGNORE_HEADER = "# multirepo: member repositories cloned by the bootstrap"
+GIT_PROMPT_DISABLE_ENV = {"GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "never"}
 
 
 class BootstrapError(RuntimeError):
@@ -171,7 +172,9 @@ def _clone(member: Member, root: Path) -> str | None:
     # instead (credential helpers and SSH agents still work). SSH ignores
     # GIT_TERMINAL_PROMPT and reads passphrases / host-key confirmations
     # from the controlling terminal, so the clone runs without one.
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "never"}
+    # SSH_ASKPASS_REQUIRE=never also disables the SSH password/passphrase
+    # prompt helper; "never" is a policy setting, not a credential.
+    env = {**os.environ, **GIT_PROMPT_DISABLE_ENV}
     try:
         completed = subprocess.run(
             ["git", "clone", "--", url, str(target)],
@@ -263,6 +266,22 @@ def _is_ignored(root: Path, rel: str, gitignore_text: str) -> bool:
     return False
 
 
+def git_toplevel(path: Path) -> Path | None:
+    """Return the Git worktree root containing ``path``, if any."""
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    top = result.stdout.removesuffix("\n")
+    return Path(top).resolve() if result.returncode == 0 and top else None
+
+
 def origin_url(path: Path) -> str | None:
     """Return the ``origin`` remote of the repository rooted at ``path``.
 
@@ -271,18 +290,9 @@ def origin_url(path: Path) -> str | None:
     the central repository's and must not become the member's ``url``.
     """
     path = Path(path)
-    if not path.is_dir():
+    if not path.is_dir() or git_toplevel(path) != path.resolve():
         return None
     try:
-        toplevel = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            cwd=path,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if toplevel.returncode != 0 or Path(toplevel.stdout.strip()).resolve() != path.resolve():
-            return None
         remote = subprocess.run(
             # The configured value, not ``remote get-url``: url.insteadOf
             # rewrites are local to this machine, not the teammate's. Git
