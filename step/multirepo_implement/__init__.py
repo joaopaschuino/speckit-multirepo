@@ -95,12 +95,16 @@ once before any dispatch and restored in a ``finally`` block.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
+import sys
 import threading
+import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -133,6 +137,7 @@ from .tasks import all_tasks_done, has_task_checkboxes, is_marked_ready, open_ta
 from .validation import UnsafeArgumentError, validate_command_name, validate_model_name
 from .verification import (
     VERIFICATION_DIR,
+    _STATUS_LOCK,
     kill_process_tree,
     parse_verification,
     run_verification,
@@ -155,6 +160,24 @@ _TEMPLATE_MARKER = "# [PROJECT_NAME] Constitution"
 
 #: Per-member governance bundles are assembled here, relative to the feature dir.
 GOVERNANCE_DIR = "governance"
+
+
+def _emit_event(events_path: Path, **fields: Any) -> None:
+    message = fields["event"].replace("_", " ")
+    detail: str | None
+    if fields["event"] == "dispatch_finished":
+        detail = "timed out" if fields["timed_out"] else f"exit {fields['exit_code']}"
+    else:
+        detail = fields.get("status")
+    suffix = f" ({detail})" if detail is not None else ""
+    with _STATUS_LOCK:
+        with suppress(OSError), events_path.open("a", encoding="utf-8") as log:
+            log.write(json.dumps({"ts": time.time(), **fields}) + "\n")
+        print(
+            f"[{fields['member']}] wave {fields['wave']} {message} (attempt {fields['attempt']}){suffix}",
+            file=sys.stderr,
+            flush=True,
+        )
 
 #: Bundle headings, keyed by the layer names used in ``read_governance_layers``.
 _LAYER_LABELS = {
@@ -872,14 +895,30 @@ class MultiRepoImplementStep(StepBase):
         verification_dir = feature_dir / VERIFICATION_DIR
         log_path = verification_dir / f"{member.id}.log"
         feedback_path = verification_dir / f"{member.id}.feedback.md"
+        dispatch_log_path = verification_dir / f"{member.id}.dispatch.log"
+        events_path = verification_dir / "events.jsonl"
         runs = 0
 
         def set_status(status: PageStatus) -> None:
             update_orchestration_status(orchestration_page, member.id, status)
 
-        def verify(label: str) -> VerificationOutcome:
+        def emit(event: str, attempt: int, **fields: Any) -> None:
+            _emit_event(events_path, member=member.id, wave=wave_index, event=event, attempt=attempt, **fields)
+
+        def finish(status: PageStatus) -> MemberResult:
+            set_status(status)
+            if result["status"] != "skipped":
+                emit(
+                    "member_finished",
+                    result.get("attempts") or runs,
+                    status="incomplete" if status == "incomplete" else result["status"],
+                )
+            return result
+
+        def verify(label: str, *, require_completed_tasks: bool = False) -> VerificationOutcome:
             nonlocal runs
             runs += 1
+            emit("verification_started", runs, label=label)
             outcome = run_verification(
                 commands,
                 cwd=member.path,
@@ -888,9 +927,16 @@ class MultiRepoImplementStep(StepBase):
                 attempt=runs,
                 label=label,
             )
+            if require_completed_tasks and outcome["status"] == "verified":
+                # Passing checks are not enough while the agent left tasks open.
+                open_tasks = self._open_tasks(tasks_path)
+                if open_tasks:
+                    outcome["status"] = "incomplete"
+                    outcome["open_tasks"] = open_tasks
             outcome["log"] = str(log_path)
             outcome["runs"] = runs
             result["verification"] = outcome
+            emit("verification_finished", runs, label=label, status=outcome["status"])
             return outcome
 
         def not_verified(reason: str) -> VerificationOutcome:
@@ -903,8 +949,11 @@ class MultiRepoImplementStep(StepBase):
                 feedback_path.unlink(missing_ok=True)
             except OSError as exc:
                 result["error"] = f"cannot prepare verification log: {exc}"
-                set_status("failed")
-                return result
+                return finish("failed")
+
+        with suppress(OSError):
+            verification_dir.mkdir(parents=True, exist_ok=True)
+            events_path.touch(exist_ok=True)
 
         # Verification-only member (e.g. a contract check): no agent, just
         # the objective checks.
@@ -915,12 +964,10 @@ class MultiRepoImplementStep(StepBase):
                 result["status"] = "skipped"
                 result["exit_code"] = 0
                 result["verification"] = not_verified("'## Verification' lists no command")
-                set_status("skipped")
-                return result
+                return finish("skipped")
             outcome = verify("verification-only member")
             result["status"] = "completed" if outcome["status"] == "verified" else "failed"
-            set_status(outcome["status"])
-            return result
+            return finish(outcome["status"])
 
         feedback: Path | None = None
         if settings["skip_completed"] and self._tasks_completed(tasks_path):
@@ -928,15 +975,13 @@ class MultiRepoImplementStep(StepBase):
                 result["status"] = "skipped"
                 result["exit_code"] = 0
                 result["verification"] = not_verified("no '## Verification' section")
-                set_status("completed")
-                return result
+                return finish("completed")
             # Checked-off tasks are the agent's claim; the checks decide.
             outcome = verify("pre-check of a checked-off task file")
             if outcome["status"] == "verified":
                 result["status"] = "skipped"
                 result["exit_code"] = 0
-                set_status("verified")
-                return result
+                return finish("verified")
             feedback = write_feedback(
                 feedback_path, member.id, member.tasks_file, outcome, log_path
             )
@@ -944,8 +989,7 @@ class MultiRepoImplementStep(StepBase):
         impl = get_integration(key)
         if impl is None:
             result["error"] = "integration vanished between validation and dispatch"
-            set_status("failed")
-            return result
+            return finish("failed")
 
         # Assemble the governance bundle: every constitution layer that
         # exists is read here and delivered as one file, so the dispatched
@@ -957,9 +1001,15 @@ class MultiRepoImplementStep(StepBase):
             bundle = write_governance_bundle(member, workspace_root, feature_dir)
         except (OSError, WorkspaceError) as exc:
             result["error"] = f"governance bundle failed: {exc}"
-            set_status("failed")
-            return result
+            return finish("failed")
         result["governance"] = str(bundle)
+        try:
+            verification_dir.mkdir(parents=True, exist_ok=True)
+            dispatch_log_path.write_text(f"# Dispatch log — {member.id}\n", encoding="utf-8")
+        except OSError as exc:
+            result["error"] = f"cannot prepare dispatch log: {exc}"
+            return finish("failed")
+        result["dispatch_log"] = str(dispatch_log_path)
 
         max_attempts = 1 + (settings["verify_retries"] if commands else 0)
         for attempt in range(1, max_attempts + 1):
@@ -969,28 +1019,27 @@ class MultiRepoImplementStep(StepBase):
             if feedback is not None:
                 # Retry protocol: the third argument is the feedback file.
                 args = f"{args} {feedback}"
-            if not self._run_dispatch(impl, settings, member, args, result):
+            emit("dispatch_started", attempt)
+            dispatched = self._run_dispatch(impl, settings, member, args, result, dispatch_log_path)
+            emit(
+                "dispatch_finished",
+                attempt,
+                exit_code=result["exit_code"],
+                timed_out=result.get("timed_out", False),
+            )
+            if not dispatched:
                 result["status"] = "failed"
                 if commands:
                     result["verification"] = not_verified("dispatch failed")
-                set_status("failed")
-                return result
+                return finish("failed")
             if not commands:
                 result["status"] = "completed"
                 result["verification"] = not_verified("no '## Verification' section")
-                set_status("completed")
-                return result
-            outcome = verify(f"after dispatch {attempt}")
+                return finish("completed")
+            outcome = verify(f"after dispatch {attempt}", require_completed_tasks=True)
             if outcome["status"] == "verified":
-                # Passing checks are not enough while the agent left tasks
-                # open: the member is not done, whatever its report says.
-                open_tasks = self._open_tasks(tasks_path)
-                if not open_tasks:
-                    result["status"] = "completed"
-                    set_status("verified")
-                    return result
-                outcome["status"] = "incomplete"
-                outcome["open_tasks"] = open_tasks
+                result["status"] = "completed"
+                return finish("verified")
             feedback = write_feedback(
                 feedback_path, member.id, member.tasks_file, outcome, log_path
             )
@@ -1003,15 +1052,13 @@ class MultiRepoImplementStep(StepBase):
                 f"{result['attempts']} dispatch(es): {', '.join(open_tasks[:5])}"
                 f"{' …' if len(open_tasks) > 5 else ''} (tasks file: {member.tasks_file})"
             )
-            set_status("incomplete")
-            return result
+            return finish("incomplete")
         failing = [c["name"] for c in outcome["commands"] if c["status"] != "passed"]
         result["error"] = (
             f"verification failed after {result['attempts']} dispatch(es): "
             f"{', '.join(failing)} (log: {log_path})"
         )
-        set_status("failed")
-        return result
+        return finish("failed")
 
     @staticmethod
     def _run_dispatch(
@@ -1020,6 +1067,7 @@ class MultiRepoImplementStep(StepBase):
         member: Member,
         args: str,
         result: MemberResult,
+        dispatch_log_path: Path,
     ) -> bool:
         """Dispatch the member's agent once; record exit code/error in *result*."""
         # Sequential waves stream agent output live; parallel waves capture
@@ -1028,8 +1076,11 @@ class MultiRepoImplementStep(StepBase):
         # the watchdog (the core does not time-bound streamed dispatches).
         stream = settings["max_concurrency"] <= 1
         timeout = settings["dispatch_timeout"]
+        started = datetime.now(UTC).isoformat()
+        result["exit_code"] = None
         result.pop("error", None)
         result.pop("timed_out", None)
+        dispatch: dict[str, Any] = {}
         try:
             command = validate_command_name(settings["command"])
             model = validate_model_name(settings["model"]) if settings["model"] is not None else None
@@ -1042,27 +1093,38 @@ class MultiRepoImplementStep(StepBase):
                     timeout=timeout,
                     stream=stream,
                 )
-        except subprocess.TimeoutExpired:
-            result["exit_code"] = None
-            result["timed_out"] = True
-            result["error"] = f"dispatch timed out after {timeout}s (dispatch_timeout)"
-            return False
+        except subprocess.TimeoutExpired as exc:
+            dispatch.update(timed_out=True, stdout=exc.stdout, stderr=exc.stderr)
         except Exception as exc:  # noqa: BLE001 -- aggregate per member
             result["error"] = f"{type(exc).__name__}: {exc}"
-            return False
 
         exit_code = dispatch.get("exit_code")
         result["exit_code"] = exit_code
         if dispatch.get("timed_out"):
             result["timed_out"] = True
             result["error"] = f"dispatch timed out after {timeout}s (dispatch_timeout)"
-            return False
-        if exit_code == 0:
-            return True
-        stderr = (dispatch.get("stderr") or "").strip()
-        if stderr:
+        elif exit_code != 0 and (stderr := (dispatch.get("stderr") or "").strip()):
             result["error"] = stderr.splitlines()[-1]
-        return False
+
+        try:
+            with dispatch_log_path.open("a", encoding="utf-8") as log:
+                log.write(
+                    f"\n### attempt {result.get('attempts', 0)}\n"
+                    f"{started} · wave {result['wave']}\n"
+                    f"Command: {settings['command']} {args}\n"
+                )
+                if result.get("timed_out") or (not dispatch and result.get("error")):
+                    log.write(f"[{result['error']}]\n")
+                for stream_name in ("stdout", "stderr"):
+                    output = dispatch.get(stream_name) or ""
+                    if isinstance(output, bytes):
+                        output = output.decode("utf-8", errors="replace")
+                    log.write(f"=== {stream_name}\n")
+                    log.write(output if not output or output.endswith("\n") else output + "\n")
+        except OSError as exc:
+            result.setdefault("error", f"cannot write dispatch log: {exc}")
+            return False
+        return exit_code == 0 and not result.get("timed_out", False)
 
     @staticmethod
     def _open_tasks(tasks_path: Path) -> list[str]:

@@ -35,7 +35,7 @@ Scope rules that apply in every mode:
 
 - **No spec, plan, or tasks generation.** This command never runs `speckit.specify`, `speckit.plan`, `speckit.tasks`, or `speckit.multirepo.tasks`, and never edits `spec.md`, `plan.md`, `tasks.md`, or `tasks/<member>.md`. When something is missing, it stops and names the command to run.
 - **Validation is the workflow's, not yours.** Whether a member is done is decided by the exit codes of its `## Verification` checks, run by the orchestrator step (with `verify_retries` re-dispatches and `verification/<member>.feedback.md`). Never re-run checks yourself to "confirm", never mark a member verified from an agent's own report, and never edit member repositories.
-- **Write scope.** This command writes only the run capture files `orchestrate.json` / `orchestrate.log` under `<feature>/verification/`. The reports (`report.md`, `report.html`) and per-member logs and feedback belong to the workflow step.
+- **Write scope.** This command writes only the run capture files `orchestrate.json` / `orchestrate.log` under `<feature>/verification/`. The reports (`report.md`, `report.html`), `<member>.log`, `<member>.dispatch.log`, `<member>.feedback.md` and `events.jsonl` belong to the workflow step.
 
 ## Step 1 — Resolve the feature
 
@@ -85,6 +85,8 @@ Dispatches are long: each member may take up to `dispatch_timeout` seconds (defa
 1. **Confirm gate.** Interactively, show the plan from Step 3 and ask the user to approve the dispatch (this is the workflow's `confirm` gate); a rejection ends the command with nothing dispatched. With `--auto`, it is approved.
 2. **Start the run in the background**, capturing stdout (the final JSON) and stderr (the live stream of the member agents) separately. Pass `-i confirm=approve` (the user already decided in 1). Interactively, leave `review` unset so the review gate pauses for the user; with `--auto`, pass `-i review=approve` too. Forward the user's own `verify_retries`, `dispatch_timeout`, or `missing=skip` choice as `-i key=value` when they gave one.
 
+   Before launching, note the current end of `verification/events.jsonl` if it exists; the workflow appends events across runs.
+
    ```sh
    mkdir -p <FEATURE_DIR>/verification
    specify workflow run multirepo -i feature=<FEATURE_REL> -i confirm=approve [-i review=approve] [-i …] --json \
@@ -93,8 +95,8 @@ Dispatches are long: each member may take up to `dispatch_timeout` seconds (defa
 
    Always redirect stdin from `/dev/null`: the workflow pauses the `review` gate only when stdin is not a TTY, and a background job in a job-controlled shell may still inherit the terminal.
 
-3. **Poll** until the process exits: every 30–60 s, read the new lines of `orchestrate.log` and give the user a short progress line (current wave/member, dispatch start/finish, verification attempt) — not the raw log. Read `<FEATURE_DIR>/tasks.md` too: the workflow keeps its Status column current (`dispatched` → `verified` / `completed` / `failed`). Keep polling for as long as the run is alive; only consider it stuck when no log line and no Status change appeared for longer than `dispatch_timeout` — then report it and ask the user whether to keep waiting (with `--auto`: keep waiting; the step's own watchdog kills a dispatch that exceeds `dispatch_timeout`).
-4. **Read the outcome.** `orchestrate.json` holds the run outcome: `run_id`, `status` (`completed` / `paused` / `failed` / `aborted`), `gate` (when paused: `step_id`, `message`, `options`), and `error`. The implement step's output is in the run state, `.specify/workflows/runs/<run_id>/state.json` → `.step_results.implement.output` (`results` per member — `repo`, `status`, `attempts`, `error`, `exit_code`, `timed_out`, `verification` — plus `verification`, `verification_summary`, `verification_report`, `verification_report_html`, `failed`, `missing`, `not_ready`, `waves`, `stopped_after_wave`). If stdout is not valid JSON, report the tail of `orchestrate.log` and **STOP**.
+3. **Poll** until the process exits: every 30–60 s, read the new lines of `orchestrate.log` and `verification/events.jsonl`, and check the Status column of `<FEATURE_DIR>/tasks.md` (`dispatched` → `verified` / `completed` / `failed` / `incomplete`). For members with Status `dispatched` in this run, also read the tail of `verification/<member>.dispatch.log` if present. Captured output is appended only when an attempt ends; use the events to tell which members are still running, even when a log has no new output. Give the user a short update summarizing what each agent is doing (wave/member, dispatch or verification attempt and its state), not raw logs. Keep polling for as long as the run is alive; only consider it stuck when no new log output, event or Status change appeared for longer than `dispatch_timeout` — then report it and ask the user whether to keep waiting (with `--auto`: keep waiting; the step's own watchdog kills a dispatch that exceeds `dispatch_timeout`).
+4. **Read the outcome.** `orchestrate.json` holds the run outcome: `run_id`, `status` (`completed` / `paused` / `failed` / `aborted`), `gate` (when paused: `step_id`, `message`, `options`), and `error`. The implement step's output is in the run state, `.specify/workflows/runs/<run_id>/state.json` → `.step_results.implement.output` (`results` per member — `repo`, `status`, `attempts`, `error`, `exit_code`, `timed_out`, `dispatch_log`, `verification` — plus `verification`, `verification_summary`, `verification_report`, `verification_report_html`, `failed`, `missing`, `not_ready`, `waves`, `stopped_after_wave`). If stdout is not valid JSON, report the tail of `orchestrate.log` and **STOP**.
 5. **Relay gates.** When `status` is `paused` with `gate.step_id == "review"`: show the `verification_summary` and the report path from `verification_report_html` (or `verification_report` if HTML is unavailable), and ask the user to approve or reject — the same choice the terminal gate offers. Then continue the run:
 
    ```sh
@@ -111,7 +113,7 @@ A dispatch failure is a normal outcome, not a crash: the step writes the reports
 Answer in the user's language, briefly:
 
 - The final status and `<verified>/<total> members verified`, then one line per member (status, attempts, failed checks).
-- **The absolute path of `<FEATURE_DIR>/verification/report.html`**, as returned in `verification_report_html`, whenever the step wrote it. If HTML is unavailable, say so and show `verification_report` if present.
+- **The absolute path of `<FEATURE_DIR>/verification/report.html`**, as returned in `verification_report_html`, whenever the step wrote it. Its footer lists `verification/<member>.dispatch.log` and `verification/events.jsonl` when available for drill-down. If HTML is unavailable, say so and show `verification_report` if present.
 - Next step, by outcome:
   - all verified, run `completed` → review the members' diffs and open their PRs (each member's change is a pure implementation diff);
   - a member `failed` → fix it in that member repository (the report's *Requires attention* section and `verification/<member>.feedback.md` say what broke), then resume with `specify workflow resume <run_id>` or run this command again. The implementation step skips members whose task files are fully checked off and whose checks still pass (`skip_completed`) and refreshes both reports when it re-runs;
