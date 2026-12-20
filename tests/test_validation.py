@@ -268,13 +268,14 @@ def test_run_dispatch_revalidates_command(tmp_path):
     step_module = load_step_package()
     calls: list = []
     member = step_module.Member(id="s3", path=tmp_path, tasks_file="tasks/s3.md")
-    result: dict = {}
+    result: dict = {"wave": 0, "attempts": 1}
     ok = step_module.MultiRepoImplementStep._run_dispatch(
         FakeIntegration(calls),
         {"command": "x|sh", "model": None, "max_concurrency": 2, "dispatch_timeout": 5},
         member,
         "tasks/s3.md",
         result,
+        tmp_path / "s3.dispatch.log",
     )
     assert ok is False
     assert "UnsafeArgumentError" in result["error"]

@@ -386,7 +386,7 @@ Output (usable in later steps / gates via `{{ steps.implement.output.* }}`):
 `feature`, `waves` (list of member-id lists), `results` (per-member
 `repo`, `wave`, `status` completed|failed|skipped|missing|not-ready,
 `exit_code`, `tasks_file`, `attempts`, `timed_out`, `governance` (bundle path),
-`dispatch` (external mode only), and `verification` —
+`dispatch` (external mode only), `dispatch_log` (for headless dispatch), and `verification` —
 `status` verified|incomplete|failed|skipped plus each command's `exit_code`,
 `expected_exit`, `status`, and log tail), `failed`, `missing`, `not_ready`,
 `stopped_after_wave` (index of the wave after which a failure halted the

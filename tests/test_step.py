@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
@@ -59,7 +60,7 @@ def make_context(step_module, project_root, inputs=None):
     return step_module.StepContext(project_root=str(project_root), inputs=inputs or {})
 
 
-def test_execute_dispatches_in_waves(workspace_setup, step_module, monkeypatch, dispatch_calls):
+def test_execute_dispatches_in_waves(workspace_setup, step_module, monkeypatch, dispatch_calls, capsys):
     central, members, feature = workspace_setup
     monkeypatch.delenv("SPECIFY_FEATURE_DIRECTORY", raising=False)
     (central / ".specify" / "feature.json").write_text(
@@ -86,6 +87,14 @@ def test_execute_dispatches_in_waves(workspace_setup, step_module, monkeypatch, 
     assert per_repo["s3"]["wave"] == 0
     assert per_repo["lambda"]["wave"] == 1
     assert "glue" not in per_repo  # auto-detection: no tasks file in feature
+    for member in per_repo:
+        path = feature / "verification" / f"{member}.dispatch.log"
+        assert per_repo[member]["dispatch_log"] == str(path)
+        log = path.read_text(encoding="utf-8")
+        assert log.startswith(f"# Dispatch log — {member}\n")
+        assert "### attempt 1" in log
+        assert log.endswith("=== stdout\n=== stderr\n")
+    assert "[s3] wave 0 dispatch finished (attempt 1) (exit 0)" in capsys.readouterr().err
 
 
 def test_execute_feature_from_config_and_env(workspace_setup, step_module, monkeypatch, dispatch_calls):
@@ -259,8 +268,15 @@ def test_execute_parallel_wave_uses_captured_dispatch(
     workspace_setup, step_module, monkeypatch, dispatch_calls
 ):
     central, _members, feature = workspace_setup
-    (feature / "tasks" / "glue.md").write_text(TASK, encoding="utf-8")
-    patch_integration(monkeypatch, dispatch_calls)
+    for member in ("s3", "glue"):
+        (feature / "tasks" / f"{member}.md").write_text(verified_tasks("unit: `true`"), encoding="utf-8")
+    barrier = Barrier(2, timeout=5)
+
+    def captured_dispatch(root, _args, _kwargs):
+        barrier.wait()
+        return {"exit_code": 0, "stdout": f"{root.name} stdout", "stderr": f"{root.name} stderr\n"}
+
+    patch_scripted(monkeypatch, dispatch_calls, {S3: captured_dispatch, GLUE: captured_dispatch})
 
     result = step_module.MultiRepoImplementStep().execute(
         {
@@ -277,6 +293,30 @@ def test_execute_parallel_wave_uses_captured_dispatch(
     assert result.output["waves"] == [["glue", "s3"]]
     assert sorted(c["member"] for c in dispatch_calls) == sorted([GLUE, S3])
     assert all(c["stream"] is False for c in dispatch_calls)  # captured under timeout
+    events_path = feature / "verification" / "events.jsonl"
+    events = [json.loads(line) for line in events_path.read_text(encoding="utf-8").splitlines()]
+    assert len(events) == 10
+    assert [event["event"] for event in events[:2]] == ["dispatch_started", "dispatch_started"]
+    assert all(event["wave"] == 0 and event["attempt"] == 1 and event["ts"] > 0 for event in events)
+    html = Path(result.output["verification_report_html"]).read_text(encoding="utf-8")
+    assert "<code>verification/events.jsonl</code>" in html
+    for entry in result.output["results"]:
+        member = entry["repo"]
+        member_events = [event for event in events if event["member"] == member]
+        assert [event["event"] for event in member_events] == [
+            "dispatch_started", "dispatch_finished", "verification_started", "verification_finished", "member_finished",
+        ]
+        assert member_events[1]["exit_code"] == 0
+        assert member_events[1]["timed_out"] is False
+        assert member_events[3]["status"] == "verified"
+        assert member_events[4]["status"] == "completed"
+        path = feature / "verification" / f"{member}.dispatch.log"
+        assert entry["dispatch_log"] == str(path)
+        log = path.read_text(encoding="utf-8")
+        assert log.startswith(f"# Dispatch log — {member}\n\n### attempt 1\n")
+        assert f"wave 0\nCommand: speckit.multirepo.implement tasks/{member}.md " in log
+        assert f"=== stdout\nrepo-{member} stdout\n=== stderr\nrepo-{member} stderr\n" in log
+        assert f"<code>verification/{member}.dispatch.log</code>" in html
 
 
 def test_execute_invalid_member_blocks_all(workspace_setup, step_module, monkeypatch, dispatch_calls):
@@ -1067,10 +1107,12 @@ def test_verification_failure_retries_with_feedback(
         if len(parts) == 3:  # tasks file, governance bundle, feedback file
             feedback_seen.append(Path(parts[2]).read_text(encoding="utf-8"))
             (root / "fixed").write_text("", encoding="utf-8")
+        attempt = len(parts) - 1
+        return {"exit_code": 0, "stdout": f"output {attempt}", "stderr": f"errors {attempt}"}
 
     patch_scripted(monkeypatch, dispatch_calls, {S3: fix_on_feedback})
 
-    result = run_step(step_module, central, feature, verify_retries=2)
+    result = run_step(step_module, central, feature, verify_retries=2, max_concurrency=2)
 
     assert result.status == step_module.StepStatus.COMPLETED, result.error
     s3 = {r["repo"]: r for r in result.output["results"]}["s3"]
@@ -1082,6 +1124,11 @@ def test_verification_failure_retries_with_feedback(
     assert len(s3_calls) == 2
     assert len(s3_calls[0]["args"].split(" ")) == 2
     assert s3_calls[1]["args"].endswith("verification/s3.feedback.md")
+    dispatch_log = Path(s3["dispatch_log"]).read_text(encoding="utf-8")
+    first, second = dispatch_log.split("### attempt 2")
+    assert "### attempt 1" in first
+    assert "=== stdout\noutput 1\n=== stderr\nerrors 1\n" in first
+    assert "=== stdout\noutput 2\n=== stderr\nerrors 2\n" in second
     assert "## unit — exit 2, expected 0" in feedback_seen[0]
     assert "and some failed" in feedback_seen[0]
     assert "All checks passed" not in feedback_seen[0]
@@ -1192,8 +1239,44 @@ def test_sequential_dispatch_timeout(workspace_setup, step_module, monkeypatch, 
     assert s3["status"] == "failed"
     assert s3["timed_out"] is True
     assert "dispatch_timeout" in s3["error"]
+    events = (feature / "verification" / "events.jsonl").read_text(encoding="utf-8").splitlines()
+    started_event, finished_event, member_event = map(json.loads, events)
+    assert started_event["event"] == "dispatch_started"
+    assert finished_event["event"] == "dispatch_finished"
+    assert finished_event["exit_code"] is None
+    assert finished_event["timed_out"] is True
+    assert member_event["event"] == "member_finished"
+    assert member_event["status"] == "failed"
     # The watchdog is scoped to the dispatch.
     assert subprocess.run.__name__ == "run"
+
+
+@pytest.mark.parametrize(
+    ("output", "stderr", "expected_stdout"),
+    [
+        (b"partial stdout \xff", b"partial stderr\n", "partial stdout �"),
+        ("partial stdout", "partial stderr\n", "partial stdout"),
+    ],
+)
+def test_captured_dispatch_timeout_logs_partial_output(
+    workspace_setup, step_module, monkeypatch, dispatch_calls, output, stderr, expected_stdout
+):
+    central, _members, feature = workspace_setup
+
+    def timed_out(_root, _args, kwargs):
+        assert kwargs["stream"] is False
+        raise subprocess.TimeoutExpired("fake-agent", kwargs["timeout"], output=output, stderr=stderr)
+
+    patch_scripted(monkeypatch, dispatch_calls, {S3: timed_out})
+
+    result = run_step(step_module, central, feature, dispatch_timeout=1, max_concurrency=2)
+
+    assert result.status == step_module.StepStatus.FAILED
+    s3 = result.output["results"][0]
+    assert s3["timed_out"] is True
+    log = Path(s3["dispatch_log"]).read_text(encoding="utf-8")
+    assert f"=== stdout\n{expected_stdout}\n=== stderr\npartial stderr\n" in log
+    assert "dispatch timed out after 1s" in log
 
 
 def test_verification_command_timeout(workspace_setup, step_module, monkeypatch, dispatch_calls):

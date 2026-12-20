@@ -595,6 +595,14 @@ def test_external_bundle_preview_and_wave_scoped_verification(central):
     assert output["verification"] == {"s3": "verified", "lambda": "verified"}
     assert output["verification_report_html"] == str(html_report)
     assert "2/2 members verified" in html_report.read_text(encoding="utf-8")
+    events_path = verification_dir / "events.jsonl"
+    events = [json.loads(line) for line in events_path.read_text(encoding="utf-8").splitlines()]
+    assert [(event["member"], event["event"]) for event in events] == [
+        (member_id, event_name)
+        for member_id in ("s3", "s3", "lambda")
+        for event_name in ("verification_started", "verification_finished")
+    ]
+    assert not list(verification_dir.glob("*.dispatch.log"))
     assert (lambda_repo / "checked").exists()
     assert not Path(os.environ["FAKE_AGENT_LOG"]).exists()
 
@@ -667,7 +675,7 @@ def test_external_precheck_uses_skip_completed_without_changing_run_artifacts(
     verification_dir = feature / "verification"
     verification_dir.mkdir()
     originals = {verification_dir / name: f"Previous {name}\n" for name in (
-        "report.md", "report.html", "lambda.log", "lambda.feedback.md",
+        "report.md", "report.html", "lambda.log", "lambda.feedback.md", "events.jsonl",
     )}
     for path, contents in originals.items():
         path.write_text(contents, encoding="utf-8")
