@@ -24,6 +24,9 @@ Configuration (all fields optional)::
       missing: error                    # error | skip for locally-absent members
       verify_retries: 0                 # re-dispatches after a failed verification
       model: ""                         # model for every dispatched agent (default: the integration's)
+      dispatch: cli                     # external: caller dispatches; the step verifies
+      phase: all                        # external previews: bundles or skip_completed precheck
+      through_wave:                     # external only: last wave to verify (zero-based)
 
 **Objective verification.** After a member's dispatch, the commands listed in
 the ``## Verification`` section of its task file run in the member repository
@@ -37,6 +40,11 @@ appended to the command arguments. A task file with a Verification section
 and no task checkboxes is a *verification-only* member (for example a
 contract check): no agent is dispatched, only the commands run, and only the
 member path has to exist.
+
+With ``dispatch: external`` the caller runs the agents; the step verifies
+each reached member at most once per run. ``phase: bundles`` only prepares
+governance paths, without running checks or updating the status page or
+verification report.
 
 ``dispatch_timeout`` bounds every agent dispatch — captured (parallel) and
 streamed (sequential) alike — and every verification command.
@@ -304,6 +312,20 @@ class MultiRepoImplementStep(StepBase):
             )
 
         output: dict[str, Any] = {"command": settings["command"]}
+        external = settings["dispatch"] == "external"
+        bundles_only = settings["phase"] == "bundles"
+        precheck = settings["phase"] == "precheck"
+        preview = bundles_only or precheck
+        through_wave = settings["through_wave"]
+        if not external and (preview or through_wave is not None):
+            return StepResult(
+                status=StepStatus.FAILED,
+                output=output,
+                error="'phase' values other than 'all' and 'through_wave' require 'dispatch=external'.",
+            )
+        if preview:
+            # A preview must not replace the last verification report.
+            output["dry_run"] = True
 
         # Expressions resolve at run time: re-check what reaches dispatch.
         try:
@@ -388,6 +410,7 @@ class MultiRepoImplementStep(StepBase):
             classify_scope = list(workspace.members)
         else:
             classify_scope = [m for m in participants if m.id not in held]
+
         participant_ids = {member.id for member in participants}
         report = self._classify_members(
             classify_scope,
@@ -395,6 +418,7 @@ class MultiRepoImplementStep(StepBase):
             settings["command"],
             command_check_ids=participant_ids if feature_dir is None else members_with_tasks,
             verify_only=verify_only,
+            external=external,
         )
         output["members"] = []
         for member in classify_scope:
@@ -496,6 +520,15 @@ class MultiRepoImplementStep(StepBase):
         output["waves"] = waves
         output["missing"] = [member.id for member in locally_missing]
         output["not_ready"] = sorted(held)
+        if precheck and through_wave is not None and through_wave >= len(waves):
+            return StepResult(
+                status=StepStatus.FAILED,
+                output=output,
+                error=(
+                    f"No wave at index {through_wave} for precheck: "
+                    f"{len(waves)} ready wave(s) (zero-based)."
+                ),
+            )
 
         # 7. Dispatch, wave by wave, with the feature axis exported.
         results: list[MemberResult] = []
@@ -504,6 +537,10 @@ class MultiRepoImplementStep(StepBase):
         env_token = self._apply_feature_env(feature_dir, settings["persist_feature"])
         try:
             for wave_index, wave in enumerate(waves):
+                if through_wave is not None and wave_index > through_wave:
+                    break
+                if precheck and through_wave is not None and wave_index != through_wave:
+                    continue
                 wave_members = [m for m in ready if m.id in wave]
                 for member, result in self._dispatch_wave(
                     wave_members,
@@ -558,27 +595,32 @@ class MultiRepoImplementStep(StepBase):
         output["stopped_after_wave"] = stopped_after_wave
         verification = {r["repo"]: v["status"] for r in results if (v := r.get("verification"))}
         output["verification"] = verification
-        output["verification_summary"] = self._verification_summary(verification)
-        try:
-            output["verification_report"] = str(
-                write_report(feature_dir / VERIFICATION_DIR / "report.md", feature_dir, results)
-            )
-        except OSError:
-            output["verification_report"] = ""
-
-        try:
-            output["verification_report_html"] = str(
-                write_report_html(
-                    feature_dir / VERIFICATION_DIR / "report.html",
-                    feature_dir,
-                    results,
-                    waves,
-                    stopped_after_wave,
-                    context.run_id,
+        output["verification_summary"] = (
+            "bundle preview: nothing dispatched or verified" if bundles_only
+            else self._verification_summary(verification)
+        )
+        output["verification_report"] = ""
+        output["verification_report_html"] = ""
+        if not preview:
+            try:
+                output["verification_report"] = str(
+                    write_report(feature_dir / VERIFICATION_DIR / "report.md", feature_dir, results)
                 )
-            )
-        except OSError:
-            output["verification_report_html"] = ""
+            except OSError:
+                pass
+            try:
+                output["verification_report_html"] = str(
+                    write_report_html(
+                        feature_dir / VERIFICATION_DIR / "report.html",
+                        feature_dir,
+                        results,
+                        waves,
+                        stopped_after_wave,
+                        context.run_id,
+                    )
+                )
+            except OSError:
+                pass
 
         if failed:
             summary = ", ".join(
@@ -586,10 +628,15 @@ class MultiRepoImplementStep(StepBase):
                 for r in results
                 if r["status"] == "failed"
             )
+            operation = (
+                "bundle preparation(s)" if bundles_only
+                else "verification(s)" if external
+                else "dispatch(es)"
+            )
             return StepResult(
                 status=StepStatus.FAILED,
                 output=output,
-                error=f"{len(failed)} member dispatch(es) failed: {summary}.",
+                error=f"{len(failed)} member {operation} failed: {summary}.",
             )
         return StepResult(status=StepStatus.COMPLETED, output=output)
 
@@ -712,6 +759,7 @@ class MultiRepoImplementStep(StepBase):
         *,
         command_check_ids: set[str],
         verify_only: set[str] | frozenset[str] = frozenset(),
+        external: bool = False,
     ) -> dict[str, Readiness]:
         """Classify each member's dispatch readiness.
 
@@ -723,6 +771,8 @@ class MultiRepoImplementStep(StepBase):
         actionable reason.
         Verification-only members dispatch no agent, so only their path has
         to exist (it may be a plain repository, e.g. a contracts repo).
+        External dispatch needs a Spec Kit project and governance, but no
+        headless integration.
         """
         from specify_cli.integration_state import (
             default_integration_key,
@@ -768,6 +818,10 @@ class MultiRepoImplementStep(StepBase):
             except WorkspaceError as exc:
                 entry["status"] = "constitution-missing"
                 entry["reason"] = str(exc)
+                report[member.id] = entry
+                continue
+
+            if external:
                 report[member.id] = entry
                 continue
 
@@ -898,12 +952,30 @@ class MultiRepoImplementStep(StepBase):
         dispatch_log_path = verification_dir / f"{member.id}.dispatch.log"
         events_path = verification_dir / "events.jsonl"
         runs = 0
+        external = settings["dispatch"] == "external"
+        bundles_only = settings["phase"] == "bundles"
+        precheck = settings["phase"] == "precheck"
+        if external:
+            result["dispatch"] = "external"
 
         def set_status(status: PageStatus) -> None:
-            update_orchestration_status(orchestration_page, member.id, status)
+            if not precheck:
+                update_orchestration_status(orchestration_page, member.id, status)
+
+        def prepare_bundle() -> Path | None:
+            try:
+                bundle = write_governance_bundle(member, workspace_root, feature_dir)
+            except (OSError, WorkspaceError) as exc:
+                result["error"] = f"governance bundle failed: {exc}"
+                return None
+            result["governance"] = str(bundle)
+            return bundle
 
         def emit(event: str, attempt: int, **fields: Any) -> None:
-            _emit_event(events_path, member=member.id, wave=wave_index, event=event, attempt=attempt, **fields)
+            if not precheck:
+                _emit_event(
+                    events_path, member=member.id, wave=wave_index, event=event, attempt=attempt, **fields
+                )
 
         def finish(status: PageStatus) -> MemberResult:
             set_status(status)
@@ -923,7 +995,7 @@ class MultiRepoImplementStep(StepBase):
                 commands,
                 cwd=member.path,
                 timeout=settings["dispatch_timeout"],
-                log_path=log_path,
+                log_path=None if precheck else log_path,
                 attempt=runs,
                 label=label,
             )
@@ -933,7 +1005,8 @@ class MultiRepoImplementStep(StepBase):
                 if open_tasks:
                     outcome["status"] = "incomplete"
                     outcome["open_tasks"] = open_tasks
-            outcome["log"] = str(log_path)
+            if not precheck:
+                outcome["log"] = str(log_path)
             outcome["runs"] = runs
             result["verification"] = outcome
             emit("verification_finished", runs, label=label, status=outcome["status"])
@@ -942,23 +1015,36 @@ class MultiRepoImplementStep(StepBase):
         def not_verified(reason: str) -> VerificationOutcome:
             return {"status": "skipped", "reason": reason, "commands": []}
 
-        if commands:
+        if bundles_only:
+            if member.id in verify_only:
+                result["mode"] = "verify-only"
+                result["status"] = "skipped"
+            elif prepare_bundle() is not None:
+                result["status"] = "completed"
+            return result
+
+        if not precheck and (commands or (external and member.id not in verify_only)):
             try:
-                verification_dir.mkdir(parents=True, exist_ok=True)
-                log_path.write_text(f"# Verification log — {member.id}\n", encoding="utf-8")
+                if commands:
+                    verification_dir.mkdir(parents=True, exist_ok=True)
+                    log_path.write_text(f"# Verification log — {member.id}\n", encoding="utf-8")
                 feedback_path.unlink(missing_ok=True)
             except OSError as exc:
                 result["error"] = f"cannot prepare verification log: {exc}"
                 return finish("failed")
 
-        with suppress(OSError):
-            verification_dir.mkdir(parents=True, exist_ok=True)
-            events_path.touch(exist_ok=True)
+        if not precheck:
+            with suppress(OSError):
+                verification_dir.mkdir(parents=True, exist_ok=True)
+                events_path.touch(exist_ok=True)
 
         # Verification-only member (e.g. a contract check): no agent, just
         # the objective checks.
         if member.id in verify_only:
             result["mode"] = "verify-only"
+            if precheck:
+                result["status"] = "skipped"
+                return result
             if not commands:
                 # An empty section proves nothing: never report it verified.
                 result["status"] = "skipped"
@@ -967,10 +1053,16 @@ class MultiRepoImplementStep(StepBase):
                 return finish("skipped")
             outcome = verify("verification-only member")
             result["status"] = "completed" if outcome["status"] == "verified" else "failed"
+            if external and result["status"] == "failed":
+                write_feedback(feedback_path, member.id, member.tasks_file, outcome, log_path)
             return finish(outcome["status"])
 
+        if external and not precheck and prepare_bundle() is None:
+            return finish("failed")
+
         feedback: Path | None = None
-        if settings["skip_completed"] and self._tasks_completed(tasks_path):
+        checked_off = settings["skip_completed"] and self._tasks_completed(tasks_path)
+        if checked_off and (precheck or not external or not commands):
             if not commands:
                 result["status"] = "skipped"
                 result["exit_code"] = 0
@@ -982,80 +1074,100 @@ class MultiRepoImplementStep(StepBase):
                 result["status"] = "skipped"
                 result["exit_code"] = 0
                 return finish("verified")
-            feedback = write_feedback(
-                feedback_path, member.id, member.tasks_file, outcome, log_path
-            )
+            if not precheck:
+                feedback = write_feedback(
+                    feedback_path, member.id, member.tasks_file, outcome, log_path
+                )
+        if precheck:
+            result["status"] = "completed"
+            return result
 
-        impl = get_integration(key)
-        if impl is None:
-            result["error"] = "integration vanished between validation and dispatch"
-            return finish("failed")
+        impl = None
+        bundle = None
+        if not external:
+            impl = get_integration(key)
+            if impl is None:
+                result["error"] = "integration vanished between validation and dispatch"
+                return finish("failed")
+            bundle = prepare_bundle()
+            if bundle is None:
+                return finish("failed")
+            try:
+                verification_dir.mkdir(parents=True, exist_ok=True)
+                dispatch_log_path.write_text(f"# Dispatch log — {member.id}\n", encoding="utf-8")
+            except OSError as exc:
+                result["error"] = f"cannot prepare dispatch log: {exc}"
+                return finish("failed")
+            result["dispatch_log"] = str(dispatch_log_path)
 
-        # Assemble the governance bundle: every constitution layer that
-        # exists is read here and delivered as one file, so the dispatched
-        # agent reads authoritative rules instead of resolving layer paths.
-        # The bundle path rides in the command arguments (never the
-        # environment): per-dispatch data stays safe under concurrent waves,
-        # where process-wide env would race.
-        try:
-            bundle = write_governance_bundle(member, workspace_root, feature_dir)
-        except (OSError, WorkspaceError) as exc:
-            result["error"] = f"governance bundle failed: {exc}"
-            return finish("failed")
-        result["governance"] = str(bundle)
-        try:
-            verification_dir.mkdir(parents=True, exist_ok=True)
-            dispatch_log_path.write_text(f"# Dispatch log — {member.id}\n", encoding="utf-8")
-        except OSError as exc:
-            result["error"] = f"cannot prepare dispatch log: {exc}"
-            return finish("failed")
-        result["dispatch_log"] = str(dispatch_log_path)
-
-        max_attempts = 1 + (settings["verify_retries"] if commands else 0)
+        max_attempts = 1 + (settings["verify_retries"] if commands and not external else 0)
         for attempt in range(1, max_attempts + 1):
             result["attempts"] = attempt
-            set_status("dispatched")
-            args = f"{member.tasks_file} {bundle}"
-            if feedback is not None:
-                # Retry protocol: the third argument is the feedback file.
-                args = f"{args} {feedback}"
-            emit("dispatch_started", attempt)
-            dispatched = self._run_dispatch(impl, settings, member, args, result, dispatch_log_path)
-            emit(
-                "dispatch_finished",
-                attempt,
-                exit_code=result["exit_code"],
-                timed_out=result.get("timed_out", False),
-            )
-            if not dispatched:
-                result["status"] = "failed"
-                if commands:
-                    result["verification"] = not_verified("dispatch failed")
-                return finish("failed")
+            if not (external and checked_off):
+                set_status("dispatched")
+            if external:
+                result["exit_code"] = 0
+            else:
+                assert impl is not None and bundle is not None
+                args = f"{member.tasks_file} {bundle}"
+                if feedback is not None:
+                    args = f"{args} {feedback}"
+                emit("dispatch_started", attempt)
+                dispatched = self._run_dispatch(impl, settings, member, args, result, dispatch_log_path)
+                emit(
+                    "dispatch_finished",
+                    attempt,
+                    exit_code=result["exit_code"],
+                    timed_out=result.get("timed_out", False),
+                )
+                if not dispatched:
+                    result["status"] = "failed"
+                    if commands:
+                        result["verification"] = not_verified("dispatch failed")
+                    return finish("failed")
             if not commands:
-                result["status"] = "completed"
-                result["verification"] = not_verified("no '## Verification' section")
-                return finish("completed")
-            outcome = verify(f"after dispatch {attempt}", require_completed_tasks=True)
+                open_tasks = self._open_tasks(tasks_path) if external else []
+                if not open_tasks:
+                    result["status"] = "completed"
+                    result["verification"] = not_verified("no '## Verification' section")
+                    return finish("completed")
+                outcome = {
+                    "status": "incomplete",
+                    "commands": [],
+                    "open_tasks": open_tasks,
+                    "label": "after external dispatch",
+                }
+                result["verification"] = outcome
+            else:
+                outcome = verify(
+                    "after external dispatch" if external else f"after dispatch {attempt}",
+                    require_completed_tasks=True,
+                )
             if outcome["status"] == "verified":
-                result["status"] = "completed"
+                if external and checked_off:
+                    result["status"] = "skipped"
+                    result["attempts"] = 0
+                else:
+                    result["status"] = "completed"
                 return finish("verified")
             feedback = write_feedback(
-                feedback_path, member.id, member.tasks_file, outcome, log_path
+                feedback_path, member.id, member.tasks_file, outcome, log_path if commands else None
             )
 
         result["status"] = "failed"
+        attempt_label = "one external verification" if external else f"{result['attempts']} dispatch(es)"
         open_tasks = outcome.get("open_tasks", [])
         if outcome["status"] == "incomplete":
+            prefix = "checks passed but " if commands else ""
             result["error"] = (
-                f"checks passed but {len(open_tasks)} task(s) are still open after "
-                f"{result['attempts']} dispatch(es): {', '.join(open_tasks[:5])}"
+                f"{prefix}{len(open_tasks)} task(s) are still open after "
+                f"{attempt_label}: {', '.join(open_tasks[:5])}"
                 f"{' …' if len(open_tasks) > 5 else ''} (tasks file: {member.tasks_file})"
             )
             return finish("incomplete")
         failing = [c["name"] for c in outcome["commands"] if c["status"] != "passed"]
         result["error"] = (
-            f"verification failed after {result['attempts']} dispatch(es): "
+            f"verification failed after {attempt_label}: "
             f"{', '.join(failing)} (log: {log_path})"
         )
         return finish("failed")

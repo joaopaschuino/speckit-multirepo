@@ -14,9 +14,14 @@ inputs:
     type: string
     required: false
     prompt: "Feature directory to check participation against; omit to report the whole declared workspace"
+  dispatch:
+    type: string
+    required: false
+    prompt: "cli (default) checks headless integration readiness; external skips headless integration checks"
 
 steps:
   - id: check
     type: multirepo-implement
     dry_run: true
     feature: "{{ inputs.feature }}"
+    dispatch: "{{ inputs.dispatch }}"

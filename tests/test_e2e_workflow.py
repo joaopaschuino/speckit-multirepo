@@ -461,6 +461,259 @@ def test_verification_failure_fails_run_without_retries(central):
     assert "verification/s3.feedback.md" in html
 
 
+@pytest.mark.parametrize(
+    ("checkbox", "expected_status", "expected_page_status"),
+    [("x", "failed", "failed"), (" ", "incomplete", "incomplete")],
+)
+def test_external_dispatch_verifies_once_and_stops_before_dependents(
+    central, checkbox, expected_status, expected_page_status
+):
+    root, feature, lambda_repo = central
+    install_components()
+    s3_repo = root / "repo-s3"
+    for repo in (s3_repo, lambda_repo):
+        (repo / ".specify" / "integration.json").unlink()
+    page = feature / "tasks.md"
+    page.write_text(
+        "| Member | Task file | Status |\n"
+        "|--------|-----------|--------|\n"
+        "| s3 | tasks/s3.md | dispatched |\n"
+        "| lambda | tasks/lambda.md | pending |\n",
+        encoding="utf-8",
+    )
+    command = "echo checked >> checks; " + ("false" if checkbox == "x" else "true")
+    (feature / "tasks" / "s3.md").write_text(
+        f"- [{checkbox}] implement s3\n\n## Verification\n\n- test: `{command}`\n",
+        encoding="utf-8",
+    )
+    (feature / "tasks" / "lambda.md").write_text(
+        "- [x] implement lambda\n\n## Verification\n\n- test: `touch checked`\n",
+        encoding="utf-8",
+    )
+
+    result = run_multirepo(root, feature, "dispatch=external", "verify_retries=2")
+    assert result.exit_code == 1, result.output
+    output = read_run_state(root)["step_results"]["implement"]["output"]
+    assert output["waves"] == [["s3"], ["lambda"]]
+    assert output["stopped_after_wave"] == 0
+    s3, = output["results"]
+    assert s3["dispatch"] == "external"
+    assert s3["attempts"] == 1
+    assert s3["exit_code"] == 0
+    assert s3["verification"]["status"] == expected_status
+    assert s3["verification"]["runs"] == 1
+    assert (s3_repo / "checks").read_text(encoding="utf-8") == "checked\n"
+    assert not (lambda_repo / "checked").exists()
+    assert not Path(os.environ["FAKE_AGENT_LOG"]).exists()
+    assert f"| s3 | tasks/s3.md | {expected_page_status} |" in page.read_text(encoding="utf-8")
+    assert "| lambda | tasks/lambda.md | pending |" in page.read_text(encoding="utf-8")
+    assert Path(s3["governance"]).is_file()
+    verification_dir = feature / "verification"
+    assert (verification_dir / "s3.log").is_file()
+    assert (verification_dir / "s3.feedback.md").is_file()
+    assert f"| s3 | failed | {expected_status} | 1 |" in (
+        verification_dir / "report.md"
+    ).read_text(encoding="utf-8")
+
+
+def test_external_bundle_preview_and_wave_scoped_verification(central):
+    root, feature, lambda_repo = central
+    s3_repo = root / "repo-s3"
+    (s3_repo / ".specify" / "integration.json").unlink()
+    (lambda_repo / ".claude" / "skills" / "speckit-multirepo-implement" / "SKILL.md").unlink()
+    install_components()
+
+    check = invoke_specify([
+        "workflow", "run", "multirepo-check", "-i", "dispatch=external",
+        "-i", f"feature={feature.relative_to(root).as_posix()}",
+    ])
+    assert check.exit_code == 0, check.output
+    output = read_run_state(root)["step_results"]["check"]["output"]
+    assert output["waves"] == [["s3"], ["lambda"]]
+    assert {m["repo"]: m["status"] for m in output["members"]} == {"s3": "ready", "lambda": "ready"}
+    assert all(member["participant"] for member in output["members"])
+
+    for member_id in ("s3", "lambda"):
+        (feature / "tasks" / f"{member_id}.md").write_text(
+            f"- [x] implement {member_id}\n\n## Verification\n\n- test: `touch checked`\n",
+            encoding="utf-8",
+        )
+    page = feature / "tasks.md"
+    page.write_text(
+        "| Member | Task file | Status |\n"
+        "|--------|-----------|--------|\n"
+        "| s3 | tasks/s3.md | pending |\n"
+        "| lambda | tasks/lambda.md | pending |\n",
+        encoding="utf-8",
+    )
+    previous_page = page.read_bytes()
+    verification_dir = feature / "verification"
+    verification_dir.mkdir()
+    report = verification_dir / "report.md"
+    report.write_text("Previous verification report\n", encoding="utf-8")
+    html_report = verification_dir / "report.html"
+    html_report.write_text("<p>Previous verification report</p>\n", encoding="utf-8")
+
+    preview = run_multirepo(root, feature, "dispatch=external", "phase=bundles")
+    assert preview.exit_code == 0, preview.output
+    output = read_run_state(root)["step_results"]["implement"]["output"]
+    assert output["dry_run"] is True
+    assert output["verification"] == {}
+    assert output["verification_report"] == ""
+    assert output["verification_report_html"] == ""
+    assert [member["repo"] for member in output["results"]] == ["s3", "lambda"]
+    for member in output["results"]:
+        bundle = feature / "governance" / f"{member['repo']}.md"
+        assert member["governance"] == str(bundle)
+        assert bundle.is_file()
+        assert member["verification"] is None
+    assert "# s3 type rules" in (feature / "governance" / "s3.md").read_text(encoding="utf-8")
+    assert not (s3_repo / "checked").exists()
+    assert not (lambda_repo / "checked").exists()
+    assert set(verification_dir.iterdir()) == {report, html_report}
+    assert report.read_text(encoding="utf-8") == "Previous verification report\n"
+    assert html_report.read_text(encoding="utf-8") == "<p>Previous verification report</p>\n"
+    assert page.read_bytes() == previous_page
+
+    first = run_multirepo(root, feature, "dispatch=external", "through_wave=0")
+    assert first.exit_code == 0, first.output
+    output = read_run_state(root)["step_results"]["implement"]["output"]
+    assert output["waves"] == [["s3"], ["lambda"]]
+    s3, = output["results"]
+    assert s3["repo"] == "s3"
+    assert s3["status"] == "skipped"
+    assert s3["verification"]["status"] == "verified"
+    assert s3["verification"]["runs"] == 1
+    assert (s3_repo / "checked").exists()
+    assert not (lambda_repo / "checked").exists()
+    assert "| s3 | tasks/s3.md | verified |" in page.read_text(encoding="utf-8")
+    assert "| lambda | tasks/lambda.md | pending |" in page.read_text(encoding="utf-8")
+
+    final = run_multirepo(root, feature, "dispatch=external")
+    assert final.exit_code == 0, final.output
+    output = read_run_state(root)["step_results"]["implement"]["output"]
+    assert output["verification"] == {"s3": "verified", "lambda": "verified"}
+    assert output["verification_report_html"] == str(html_report)
+    assert "2/2 members verified" in html_report.read_text(encoding="utf-8")
+    events_path = verification_dir / "events.jsonl"
+    events = [json.loads(line) for line in events_path.read_text(encoding="utf-8").splitlines()]
+    assert [(event["member"], event["event"]) for event in events] == [
+        (member_id, event_name)
+        for member_id in ("s3", "s3", "lambda")
+        for event_name in ("verification_started", "verification_finished")
+    ]
+    assert not list(verification_dir.glob("*.dispatch.log"))
+    assert (lambda_repo / "checked").exists()
+    assert not Path(os.environ["FAKE_AGENT_LOG"]).exists()
+
+
+def test_external_dispatch_stops_for_unchecked_tasks_without_verification_commands(central):
+    root, feature, lambda_repo = central
+    install_components()
+    page = feature / "tasks.md"
+    page.write_text(
+        "| Member | Task file | Status |\n"
+        "|--------|-----------|--------|\n"
+        "| s3 | tasks/s3.md | dispatched |\n"
+        "| lambda | tasks/lambda.md | pending |\n",
+        encoding="utf-8",
+    )
+    (feature / "tasks" / "s3.md").write_text("- [ ] T001 unfinished\n", encoding="utf-8")
+    (feature / "tasks" / "lambda.md").write_text(
+        "- [x] Implement lambda\n\n## Verification\n\n- test: `touch checked`\n",
+        encoding="utf-8",
+    )
+
+    result = run_multirepo(root, feature, "dispatch=external")
+    assert result.exit_code == 1, result.output
+    output = read_run_state(root)["step_results"]["implement"]["output"]
+    assert output["stopped_after_wave"] == 0
+    s3, = output["results"]
+    assert s3["status"] == "failed"
+    assert s3["verification"]["status"] == "incomplete"
+    assert s3["verification"]["open_tasks"] == ["T001"]
+    assert "| s3 | tasks/s3.md | incomplete |" in page.read_text(encoding="utf-8")
+    assert not (lambda_repo / "checked").exists()
+    feedback = (feature / "verification" / "s3.feedback.md").read_text(encoding="utf-8")
+    assert "No verification commands" in feedback
+    assert "T001" in feedback
+    assert "Full output" not in feedback
+
+    (feature / "tasks" / "s3.md").write_text("- [x] T001 finished\n", encoding="utf-8")
+    result = run_multirepo(root, feature, "dispatch=external")
+    assert result.exit_code == 0, result.output
+    assert (lambda_repo / "checked").exists()
+    assert "| s3 | tasks/s3.md | completed |" in page.read_text(encoding="utf-8")
+    assert not (feature / "verification" / "s3.feedback.md").exists()
+
+
+@pytest.mark.parametrize(
+    ("checkbox", "check", "expected_status", "expected_verification"),
+    [
+        ("x", "true", "skipped", "verified"),
+        ("x", "false", "completed", "failed"),
+        ("x", None, "skipped", "skipped"),
+        (" ", "true", "completed", None),
+    ],
+)
+def test_external_precheck_uses_skip_completed_without_changing_run_artifacts(
+    central, checkbox, check, expected_status, expected_verification
+):
+    root, feature, lambda_repo = central
+    install_components()
+    verification = "" if check is None else f"\n## Verification\n\n- test: `touch checked; {check}`\n"
+    (feature / "tasks" / "lambda.md").write_text(
+        f"- [{checkbox}] Implement lambda\n{verification}", encoding="utf-8"
+    )
+    (feature / "tasks" / "s3.md").write_text(
+        "- [x] Implement s3\n\n## Verification\n\n- test: `touch checked`\n",
+        encoding="utf-8",
+    )
+    page = feature / "tasks.md"
+    page_contents = "| Member | Status |\n|--------|--------|\n| lambda | verified |\n"
+    page.write_text(page_contents, encoding="utf-8")
+    verification_dir = feature / "verification"
+    verification_dir.mkdir()
+    originals = {verification_dir / name: f"Previous {name}\n" for name in (
+        "report.md", "report.html", "lambda.log", "lambda.feedback.md", "events.jsonl",
+    )}
+    for path, contents in originals.items():
+        path.write_text(contents, encoding="utf-8")
+
+    result = run_multirepo(root, feature, "dispatch=external", "phase=precheck", "through_wave=1")
+    assert result.exit_code == 0, result.output
+    output = read_run_state(root)["step_results"]["implement"]["output"]
+    assert output["dry_run"] is True
+    assert output["verification_report"] == ""
+    assert output["verification_report_html"] == ""
+    assert output["waves"] == [["s3"], ["lambda"]]
+    member, = output["results"]
+    assert member["repo"] == "lambda"
+    assert member["status"] == expected_status
+    verification = member["verification"]
+    assert (verification["status"] if verification else None) == expected_verification
+    assert not (root / "repo-s3" / "checked").exists()
+    assert (lambda_repo / "checked").exists() == (checkbox == "x" and check is not None)
+    assert not Path(os.environ["FAKE_AGENT_LOG"]).exists()
+    assert page.read_text(encoding="utf-8") == page_contents
+    assert {path: path.read_text(encoding="utf-8") for path in verification_dir.iterdir()} == originals
+
+
+def test_external_precheck_rejects_out_of_range_wave(central):
+    root, feature, _lambda_repo = central
+    install_components()
+
+    result = run_multirepo(root, feature, "dispatch=external", "phase=precheck", "through_wave=2")
+    assert result.exit_code == 1, result.output
+    state = read_run_state(root)
+    implement = state["step_results"]["implement"]
+    assert implement["status"] == "failed"
+    assert "No wave at index 2 for precheck: 2 ready wave(s)" in implement["error"]
+    assert implement["output"]["waves"] == [["s3"], ["lambda"]]
+    assert not (feature / "verification").exists()
+    assert not Path(os.environ["FAKE_AGENT_LOG"]).exists()
+
+
 def test_sequential_dispatch_timeout_kills_hung_agent(central):
     import time
 

@@ -1725,6 +1725,7 @@ def test_unset_or_blank_expression_settings_use_defaults(step_module, inputs):
     fields = (
         "feature", "repos", "command", "model", "max_concurrency", "dispatch_timeout", "verify_retries",
         "skip_completed", "persist_feature", "stop_on_failure", "dry_run", "bootstrap", "missing",
+        "dispatch", "phase", "through_wave",
     )
     settings = step_module.MultiRepoImplementStep._resolve_settings(
         {field: "{{ inputs.value }}" for field in fields},
@@ -1744,6 +1745,9 @@ def test_unset_or_blank_expression_settings_use_defaults(step_module, inputs):
         "dry_run": False,
         "bootstrap": False,
         "missing": "error",
+        "dispatch": "cli",
+        "phase": "all",
+        "through_wave": None,
     }
 
 

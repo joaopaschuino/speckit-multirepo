@@ -99,3 +99,4 @@ class MemberResult(TypedDict):
     reason: NotRequired[str]
     timed_out: NotRequired[bool]
     mode: NotRequired[Literal["verify-only"]]
+    dispatch: NotRequired[Literal["external"]]

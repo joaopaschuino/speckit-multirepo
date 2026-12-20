@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   assigned tasks, including completed tasks. Members without assigned tasks
   or verification are not dispatched. A missing command stops the run before
   dispatch and the error explains how to install it.
+- `speckit.multirepo.orchestrate --subagent` dispatches member agents in the
+  host session while the workflow prepares governance and verifies each wave.
 - Implementation dispatches write per-member logs and structured progress
   events, which the chat orchestrator polls and the HTML verification report
   lists as drill-down sources.
