@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
+import threading
+import time
 from pathlib import Path
 from threading import Barrier
 
@@ -1655,6 +1658,70 @@ def test_background_process_holding_the_pipes_does_not_block(step_module, tmp_pa
 
     assert completed.returncode == 0
     assert time.monotonic() - started < 4
+
+
+@pytest.mark.parametrize("capture_output", [False, True])
+@pytest.mark.filterwarnings("error::pytest.PytestUnhandledThreadExceptionWarning")
+def test_background_output_after_dispatch_is_discarded(
+    step_module, tmp_path, monkeypatch, capfd, capture_output
+):
+    monkeypatch.setattr(step_module.dispatch, "DRAIN_SECONDS", 0.5)
+    readers: list[threading.Thread] = []
+    pump = step_module.dispatch._pump
+
+    def record_pump(*args):
+        readers.append(threading.current_thread())
+        pump(*args)
+
+    monkeypatch.setattr(step_module.dispatch, "_pump", record_pump)
+    writer = r"""
+import os
+import time
+from pathlib import Path
+
+for _ in range(500):
+    if Path("release").exists():
+        break
+    time.sleep(0.01)
+else:
+    raise SystemExit(1)
+
+for fd in (1, 2):
+    try:
+        os.write(fd, b"late\n")
+    except BrokenPipeError:
+        pass
+Path("finished").touch()
+"""
+    monitor = make_monitor(step_module, tmp_path)
+    try:
+        with step_module.dispatch.observed_dispatch(monitor, 10):
+            completed = step_module.subprocess.run(
+                ["sh", "-c", '"$@" & printf "early-out\\n"; printf "early-err\\n" >&2',
+                 "sh", sys.executable, "-c", writer],
+                cwd=tmp_path, capture_output=capture_output, text=True,
+            )
+        (tmp_path / "release").touch()
+        finished = tmp_path / "finished"
+        deadline = time.monotonic() + 3
+        while not finished.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert finished.exists()
+        for reader in readers:
+            reader.join(1)
+            assert not reader.is_alive()
+
+        assert completed.returncode == 0
+        if capture_output:
+            assert (completed.stdout, completed.stderr) == ("early-out\n", "early-err\n")
+            assert capfd.readouterr() == ("", "")
+        else:
+            assert capfd.readouterr() == ("early-out\n", "early-err\n")
+        assert sorted((tmp_path / "dispatch.log").read_text(encoding="utf-8").splitlines()) == [
+            "early-err", "early-out",
+        ]
+    finally:
+        monitor.close()
 
 
 def test_watchdog_keeps_agent_in_orchestrator_process_group(step_module, tmp_path):

@@ -13,6 +13,7 @@ import locale
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -236,15 +237,20 @@ def run_observed(
 
     proc = subprocess.Popen(*popenargs, **kwargs)
     captured: dict[str, list[bytes]] = {}
-    readers: list[tuple[threading.Thread, IO[bytes]]] = []
+    stop = threading.Event()
+    nonblocking = os.name == "posix" or (os.name == "nt" and sys.version_info >= (3, 12))
+    readers: list[tuple[threading.Thread, threading.Lock]] = []
     for fd, name in enumerate(("stdout", "stderr"), start=1):
         pipe = getattr(proc, name)
         if pipe is None:
             continue
+        if nonblocking:
+            os.set_blocking(pipe.fileno(), False)
         chunks = None if requested[name] is None else captured.setdefault(name, [])
-        reader = threading.Thread(target=_pump, args=(pipe, name, monitor, fd, chunks), daemon=True)
+        lock = threading.Lock()
+        reader = threading.Thread(target=_pump, args=(pipe, name, monitor, fd, chunks, stop, lock), daemon=True)
         reader.start()
-        readers.append((reader, pipe))
+        readers.append((reader, lock))
     if stdin_data is not None:
         data = stdin_data.encode(encoding or "utf-8") if isinstance(stdin_data, str) else stdin_data
         threading.Thread(target=_feed, args=(proc.stdin, data), daemon=True).start()
@@ -263,15 +269,23 @@ def run_observed(
                 _kill(proc)
                 break
             monitor.tick()
+
+        drain_deadline = time.monotonic() + DRAIN_SECONDS
+        for reader, _ in readers:
+            reader.join(max(0.0, drain_deadline - time.monotonic()))
     except BaseException:
         _kill(proc)
         raise
-
-    drain_deadline = time.monotonic() + DRAIN_SECONDS
-    for reader, pipe in readers:
-        reader.join(max(0.0, drain_deadline - time.monotonic()))
-        if not reader.is_alive():
-            pipe.close()
+    finally:
+        stop.set()
+        for reader, lock in readers:
+            if nonblocking:
+                reader.join()
+            else:
+                # A raw read may still be pending; synchronize with forwarding,
+                # not the read. The reader closes its pipe when the read ends.
+                with lock:
+                    pass
 
     output: dict[str, Any] = {}
     for name, chunks in captured.items():
@@ -300,19 +314,27 @@ def _kill(proc: subprocess.Popen) -> None:
 
 
 def _pump(
-    pipe: IO[bytes], name: str, monitor: DispatchMonitor, fd: int, chunks: list[bytes] | None
+    pipe: IO[bytes], name: str, monitor: DispatchMonitor, fd: int, chunks: list[bytes] | None,
+    stop: threading.Event, lock: threading.Lock,
 ) -> None:
     """Forward one pipe: to the monitor, and to *fd* or the captured *chunks*."""
-    with suppress(OSError, ValueError):
-        while chunk := pipe.read(65536):
-            monitor.write(name, chunk)
-            if chunks is not None:
-                chunks.append(chunk)
+    with suppress(OSError, ValueError), pipe:
+        while not stop.is_set():
+            chunk = pipe.read(65536)
+            if chunk is None:
+                stop.wait(POLL_SECONDS)
                 continue
-            view = memoryview(chunk)
-            with suppress(OSError):
-                while view:
-                    view = view[os.write(fd, view) :]
+            with lock:
+                if stop.is_set() or not chunk:
+                    return
+                monitor.write(name, chunk)
+                if chunks is not None:
+                    chunks.append(chunk)
+                    continue
+                view = memoryview(chunk)
+                with suppress(OSError):
+                    while view and not stop.is_set():
+                        view = view[os.write(fd, view) :]
 
 
 def _feed(pipe: IO[bytes], data: bytes) -> None:
