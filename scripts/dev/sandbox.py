@@ -55,6 +55,7 @@ class Scenario:
     sentinels: dict[str, tuple[str, ...]] = field(default_factory=dict)
     watch: tuple[str, ...] = ()
     settle: float = 0.0
+    integration: str = "claude"
 
 
 SCENARIOS: dict[str, Scenario] = {
@@ -79,6 +80,12 @@ SCENARIOS: dict[str, Scenario] = {
         sentinels={"s3": ("hang-agent",)},
         watch=("repo-s3/late-write",),
         settle=3.0,
+    ),
+    "denied": Scenario(
+        "on_permission_denied: an agent reporting a denied tool call is killed at once and fails",
+        inputs=("dispatch_timeout=60",),
+        sentinels={"s3": ("deny-agent",)},
+        integration="devin",
     ),
     "verify-only": Scenario(
         "a contract-check member runs only its checks, after its producer; no agent",
@@ -135,8 +142,10 @@ def _build(root: Path, scenario: Scenario) -> Path:
         repo.mkdir(parents=True, exist_ok=True)
         if not member.get("plain"):
             (repo / ".specify").mkdir(exist_ok=True)
-            (repo / ".specify" / "integration.json").write_text('{"integration": "claude"}', encoding="utf-8")
-            skill = repo / ".claude" / "skills" / "speckit-multirepo-implement"
+            (repo / ".specify" / "integration.json").write_text(
+                json.dumps({"integration": scenario.integration}), encoding="utf-8"
+            )
+            skill = repo / f".{scenario.integration}" / "skills" / "speckit-multirepo-implement"
             skill.mkdir(parents=True)
             (skill / "SKILL.md").write_text("# Implement\n", encoding="utf-8")
         for sentinel in scenario.sentinels.get(member["id"], ()):
@@ -181,7 +190,7 @@ def _agent_calls(log: Path) -> list[dict[str, str]]:
 
 def _member_result(result: dict[str, Any]) -> dict[str, Any]:
     kept: dict[str, Any] = {
-        key: result[key] for key in ("repo", "status", "attempts", "exit_code", "timed_out", "mode", "error", "reason")
+        key: result[key] for key in ("repo", "status", "attempts", "exit_code", "timed_out", "blocked", "mode", "error", "reason")
         if key in result
     }
     verification = result.get("verification")
@@ -209,6 +218,7 @@ def run(name: str, out: Path) -> dict[str, Any]:
 
     log = out / "agent-calls.log"
     env = {**os.environ, "SPECKIT_INTEGRATION_CLAUDE_EXECUTABLE": str(FAKE_AGENT),
+           "SPECKIT_INTEGRATION_DEVIN_EXECUTABLE": str(FAKE_AGENT),
            "FAKE_AGENT_LOG": str(log), "SPECKIT_WORKFLOW_RUN_ID": RUN_ID}
     inputs = ["confirm=approve", "review=approve"] if scenario.workflow == "multirepo" else []
     inputs += [f"feature={FEATURE}", *scenario.inputs]

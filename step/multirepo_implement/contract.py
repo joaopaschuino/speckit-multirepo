@@ -98,5 +98,6 @@ class MemberResult(TypedDict):
     error: NotRequired[str]
     reason: NotRequired[str]
     timed_out: NotRequired[bool]
+    blocked: NotRequired[bool]
     mode: NotRequired[Literal["verify-only"]]
     dispatch: NotRequired[Literal["external"]]

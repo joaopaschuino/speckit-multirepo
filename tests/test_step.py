@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import subprocess
+import sys
+import threading
+import time
 from pathlib import Path
 from threading import Barrier
+from types import SimpleNamespace
 
 import pytest
 
@@ -295,7 +300,7 @@ def test_execute_parallel_wave_uses_captured_dispatch(
     assert all(c["stream"] is False for c in dispatch_calls)  # captured under timeout
     events_path = feature / "verification" / "events.jsonl"
     events = [json.loads(line) for line in events_path.read_text(encoding="utf-8").splitlines()]
-    assert len(events) == 10
+    assert len(events) == 12  # including one task_done per member
     assert [event["event"] for event in events[:2]] == ["dispatch_started", "dispatch_started"]
     assert all(event["wave"] == 0 and event["attempt"] == 1 and event["ts"] > 0 for event in events)
     html = Path(result.output["verification_report_html"]).read_text(encoding="utf-8")
@@ -304,12 +309,13 @@ def test_execute_parallel_wave_uses_captured_dispatch(
         member = entry["repo"]
         member_events = [event for event in events if event["member"] == member]
         assert [event["event"] for event in member_events] == [
-            "dispatch_started", "dispatch_finished", "verification_started", "verification_finished", "member_finished",
+            "dispatch_started", "task_done", "dispatch_finished",
+            "verification_started", "verification_finished", "member_finished",
         ]
-        assert member_events[1]["exit_code"] == 0
-        assert member_events[1]["timed_out"] is False
-        assert member_events[3]["status"] == "verified"
-        assert member_events[4]["status"] == "completed"
+        assert member_events[2]["exit_code"] == 0
+        assert member_events[2]["timed_out"] is False
+        assert member_events[4]["status"] == "verified"
+        assert member_events[5]["status"] == "completed"
         path = feature / "verification" / f"{member}.dispatch.log"
         assert entry["dispatch_log"] == str(path)
         log = path.read_text(encoding="utf-8")
@@ -1240,7 +1246,8 @@ def test_sequential_dispatch_timeout(workspace_setup, step_module, monkeypatch, 
     assert s3["timed_out"] is True
     assert "dispatch_timeout" in s3["error"]
     events = (feature / "verification" / "events.jsonl").read_text(encoding="utf-8").splitlines()
-    started_event, finished_event, member_event = map(json.loads, events)
+    started_event, task_event, finished_event, member_event = map(json.loads, events)
+    assert (task_event["event"], task_event["task"]) == ("task_done", "T001")
     assert started_event["event"] == "dispatch_started"
     assert finished_event["event"] == "dispatch_finished"
     assert finished_event["exit_code"] is None
@@ -1505,27 +1512,254 @@ def test_sequential_timeout_kills_agent_descendants(
     assert not late.exists()
 
 
-def test_run_with_watchdog_matches_subprocess_run(step_module):
+def make_monitor(step_module, tmp_path, *, emitted=None, **options):
+    """A DispatchMonitor over *tmp_path*, recording its events in *emitted*."""
+    member = tmp_path / "member"
+    member.mkdir(exist_ok=True)
+    settings = {
+        "integration": "devin", "abort_on_denial": True, "log_path": tmp_path / "dispatch.log",
+        "tasks_path": tmp_path / "tasks.md", "member_path": member, "idle_warning": 300,
+        "emit": lambda event, **fields: None if emitted is None else emitted.append((event, fields)),
+        **options,
+    }
+    return step_module.dispatch.DispatchMonitor(**settings)
+
+
+DENIAL = "warning: rejected a tool call that requires confirmation. Running in non-interactive mode."
+
+
+def test_run_observed_matches_subprocess_run(step_module, tmp_path):
     import subprocess
 
-    completed = step_module.run_with_watchdog(
-        ["sh", "-c", "cat; echo err >&2; exit 3"],
-        timeout=10,
-        input="hi",
-        capture_output=True,
-        text=True,
-    )
+    def run(command, **kwargs):
+        monitor = make_monitor(step_module, tmp_path)
+        try:
+            return step_module.dispatch.run_observed(["sh", "-c", command], monitor=monitor, **kwargs)
+        finally:
+            monitor.close()
+
+    completed = run("cat; echo err >&2; exit 3", timeout=10, input="hi", capture_output=True, text=True)
     assert (completed.returncode, completed.stdout, completed.stderr) == (3, "hi", "err\n")
+    logged = (tmp_path / "dispatch.log").read_bytes()
+    assert b"hi" in logged and b"err\n" in logged
     with pytest.raises(subprocess.CalledProcessError):
-        step_module.run_with_watchdog(["sh", "-c", "exit 1"], timeout=10, check=True)
-    with pytest.raises(subprocess.TimeoutExpired):
-        step_module.run_with_watchdog(["sh", "-c", "sleep 30"], timeout=0.5)
+        run("exit 1", timeout=10, check=True)
+    with pytest.raises(subprocess.TimeoutExpired) as raised:
+        run("echo partial; sleep 30", timeout=0.5, capture_output=True, text=True)
+    assert raised.value.output == "partial\n"
+
+
+def test_streamed_output_is_shown_and_logged_while_the_agent_runs(step_module, tmp_path, capfd):
+    log = tmp_path / "dispatch.log"
+    monitor = make_monitor(step_module, tmp_path)
+    with step_module.dispatch.observed_dispatch(monitor, 10):
+        # The second line is only printed if the first one reached the log live.
+        completed = step_module.subprocess.run(
+            ["sh", "-c", f"echo first; sleep 1; grep -q first '{log}' && echo live >&2"]
+        )
+    monitor.close()
+
+    assert completed.returncode == 0 and completed.stdout is None
+    assert capfd.readouterr() == ("first\n", "live\n")
+    assert log.read_text(encoding="utf-8") == "first\nlive\n"
+
+
+def test_denial_on_stdout_or_mid_line_does_not_abort(step_module, tmp_path):
+    emitted: list = []
+    monitor = make_monitor(step_module, tmp_path, emitted=emitted)
+    with step_module.dispatch.observed_dispatch(monitor, 10):
+        completed = step_module.subprocess.run(
+            ["sh", "-c", f'echo "{DENIAL}"; echo "the agent quoted: {DENIAL}" >&2'], capture_output=True
+        )
+    monitor.close()
+
+    assert completed.returncode == 0
+    assert not monitor.denied and not monitor.abort.is_set()
+    assert emitted == []
+
+
+def test_monitor_reports_heartbeat_and_idle_once(step_module, tmp_path, monkeypatch):
+    monkeypatch.setattr(step_module.dispatch, "HEARTBEAT_SECONDS", 0.3)
+    emitted: list = []
+    monitor = make_monitor(step_module, tmp_path, emitted=emitted, idle_warning=1)
+    with step_module.dispatch.observed_dispatch(monitor, 10):
+        step_module.subprocess.run(["sleep", "2.5"])
+    monitor.close()
+
+    names = [event for event, _fields in emitted]
+    assert names.count("idle") == 1 and names.count("heartbeat") >= 3
+
+
+def test_file_changes_keep_the_agent_from_being_idle(step_module, tmp_path, monkeypatch):
+    monkeypatch.setattr(step_module.dispatch, "HEARTBEAT_SECONDS", 0.3)
+    emitted: list = []
+    monitor = make_monitor(step_module, tmp_path, emitted=emitted, idle_warning=1)
+    with step_module.dispatch.observed_dispatch(monitor, 10):
+        step_module.subprocess.run(
+            ["sh", "-c", "for i in 1 2 3 4 5 6 7 8; do : > file$i; sleep 0.3; done"],
+            cwd=tmp_path / "member",
+        )
+    monitor.close()
+
+    names = [event for event, _fields in emitted]
+    assert "heartbeat" in names and "idle" not in names
+
+
+def test_monitor_reports_tasks_as_they_are_checked_off(step_module, tmp_path, monkeypatch):
+    monkeypatch.setattr(step_module.dispatch, "TASKS_CHECK_SECONDS", 0.1)
+    tasks = tmp_path / "tasks.md"
+    tasks.write_text("- [x] T000 before\n- [ ] T001 one\n- [ ] T002 two\n", encoding="utf-8")
+    emitted: list = []
+    seen = tmp_path / "seen"
+    monitor = make_monitor(step_module, tmp_path, emitted=emitted)
+    record = monitor._emit
+    monitor._emit = lambda event, **fields: (record(event, **fields), seen.touch())
+    with step_module.dispatch.observed_dispatch(monitor, 10):
+        # Exit 0 only if task_done arrived while the process was still running.
+        completed = step_module.subprocess.run(
+            ["sh", "-c", f"sed -i.bak 's/- \\[ \\] T001/- [x] T001/' '{tasks}'; sleep 1; test -f '{seen}'"]
+        )
+    monitor.close()
+
+    assert completed.returncode == 0
+    assert emitted == [("task_done", {"task": "T001"})]
+
+
+def test_parallel_threads_are_observed_separately(step_module, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    original = step_module.subprocess.run
+
+    def observed(name):
+        folder = tmp_path / name
+        folder.mkdir()
+        monitor = make_monitor(step_module, folder)
+        with step_module.dispatch.observed_dispatch(monitor, 10):
+            out = step_module.subprocess.run(
+                ["sh", "-c", f"sleep 0.3; echo {name}"], capture_output=True, text=True
+            ).stdout
+        monitor.close()
+        return out, (folder / "dispatch.log").read_text(encoding="utf-8")
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(observed, ["a", "b"]))
+
+    assert results == [("a\n", "a\n"), ("b\n", "b\n")]
+    assert step_module.subprocess.run is original
+
+
+def test_background_process_holding_the_pipes_does_not_block(step_module, tmp_path, monkeypatch):
+    import time
+
+    monkeypatch.setattr(step_module.dispatch, "DRAIN_SECONDS", 0.5)
+    monitor = make_monitor(step_module, tmp_path)
+    started = time.monotonic()
+    with step_module.dispatch.observed_dispatch(monitor, 30):
+        completed = step_module.subprocess.run(["sh", "-c", "sleep 5 & echo done"])
+    monitor.close()
+
+    assert completed.returncode == 0
+    assert time.monotonic() - started < 4
+
+
+@pytest.mark.parametrize("nonblocking", [True, False])
+def test_dispatch_returns_even_when_live_output_is_blocked(step_module, tmp_path, monkeypatch, nonblocking):
+    dispatch = step_module.dispatch
+    monitor = make_monitor(step_module, tmp_path)
+    writing = threading.Event()
+    release = threading.Event()
+
+    def blocked_write(_fd, data):
+        writing.set()
+        release.wait()
+        return len(data)
+
+    monkeypatch.setattr(dispatch, "os", SimpleNamespace(
+        name="posix" if nonblocking else "other", set_blocking=os.set_blocking, write=blocked_write,
+    ))
+    monkeypatch.setattr(dispatch, "DRAIN_SECONDS", 0.5)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            result = pool.submit(
+                dispatch.run_observed, ["sh", "-c", "echo live"],
+                monitor=monitor, timeout=10, stderr=subprocess.DEVNULL,
+            )
+            assert writing.wait(3)
+            assert result.result(timeout=3).returncode == 0
+        finally:
+            release.set()
+            monitor.close()
+
+
+@pytest.mark.parametrize("capture_output", [False, True])
+@pytest.mark.filterwarnings("error::pytest.PytestUnhandledThreadExceptionWarning")
+def test_background_output_after_dispatch_is_discarded(
+    step_module, tmp_path, monkeypatch, capfd, capture_output
+):
+    monkeypatch.setattr(step_module.dispatch, "DRAIN_SECONDS", 0.5)
+    readers: list[threading.Thread] = []
+    pump = step_module.dispatch._pump
+
+    def record_pump(*args):
+        readers.append(threading.current_thread())
+        pump(*args)
+
+    monkeypatch.setattr(step_module.dispatch, "_pump", record_pump)
+    writer = r"""
+import os
+import time
+from pathlib import Path
+
+for _ in range(500):
+    if Path("release").exists():
+        break
+    time.sleep(0.01)
+else:
+    raise SystemExit(1)
+
+for fd in (1, 2):
+    try:
+        os.write(fd, b"late\n")
+    except BrokenPipeError:
+        pass
+Path("finished").touch()
+"""
+    monitor = make_monitor(step_module, tmp_path)
+    try:
+        with step_module.dispatch.observed_dispatch(monitor, 10):
+            completed = step_module.subprocess.run(
+                ["sh", "-c", '"$@" & printf "early-out\\n"; printf "early-err\\n" >&2',
+                 "sh", sys.executable, "-c", writer],
+                cwd=tmp_path, capture_output=capture_output, text=True,
+            )
+        (tmp_path / "release").touch()
+        finished = tmp_path / "finished"
+        deadline = time.monotonic() + 3
+        while not finished.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert finished.exists()
+        for reader in readers:
+            reader.join(1)
+            assert not reader.is_alive()
+
+        assert completed.returncode == 0
+        if capture_output:
+            assert (completed.stdout, completed.stderr) == ("early-out\n", "early-err\n")
+            assert capfd.readouterr() == ("", "")
+        else:
+            assert capfd.readouterr() == ("early-out\n", "early-err\n")
+        assert sorted((tmp_path / "dispatch.log").read_text(encoding="utf-8").splitlines()) == [
+            "early-err", "early-out",
+        ]
+    finally:
+        monitor.close()
 
 
 def test_watchdog_keeps_agent_in_orchestrator_process_group(step_module, tmp_path):
     import os
 
-    with step_module.streaming_watchdog(10):
+    with step_module.dispatch.observed_dispatch(make_monitor(step_module, tmp_path), 10):
         step_module.subprocess.run(
             ["sh", "-c", "ps -o pgid= -p $$ > pgid"], cwd=tmp_path
         )
@@ -1545,13 +1779,82 @@ def test_watchdog_kills_descendants_in_another_session(step_module, tmp_path):
         ".wait()"
     )
     with pytest.raises(subprocess.TimeoutExpired):
-        with step_module.streaming_watchdog(1):
+        with step_module.dispatch.observed_dispatch(make_monitor(step_module, tmp_path), 1):
             step_module.subprocess.run(
                 ["sh", "-c", f'"{sys.executable}" -c "{spawn_detached}"; sleep 30'],
                 cwd=tmp_path,
             )
     time.sleep(2.5)
     assert not (tmp_path / "late-write").exists()
+
+
+@pytest.mark.parametrize("max_concurrency", [1, 2])
+@pytest.mark.parametrize("mode", ["fail", "warn"])
+def test_permission_denial(
+    mode, max_concurrency, workspace_setup, step_module, monkeypatch, dispatch_calls
+):
+    import subprocess
+    import time
+
+    central, members, feature = workspace_setup
+    monkeypatch.setitem(step_module.dispatch.PERMISSION_DENIALS, "fake", (DENIAL[:30], "--grant"))
+    hang = "sleep 30" if mode == "fail" else "sleep 0.5"
+
+    def denied_agent(root, _args, kwargs):
+        completed = subprocess.run(
+            ["sh", "-c", f"(sleep 2; : > late-write) & echo '{DENIAL}' >&2; {hang}"],
+            cwd=root, capture_output=not kwargs["stream"], text=True, timeout=kwargs["timeout"], check=False,
+        )
+        return {"exit_code": completed.returncode, "stdout": completed.stdout, "stderr": completed.stderr}
+
+    patch_scripted(monkeypatch, dispatch_calls, {S3: denied_agent})
+
+    started = time.monotonic()
+    result = run_step(
+        step_module, central, feature, repos=["s3", "glue"], verify_retries=2,
+        max_concurrency=max_concurrency, on_permission_denied=mode,
+    )
+
+    s3 = {r["repo"]: r for r in result.output["results"]}["s3"]
+    events = [
+        json.loads(line)
+        for line in (feature / "verification" / "events.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    names = [event["event"] for event in events if event["member"] == "s3"]
+    log = Path(s3["dispatch_log"]).read_text(encoding="utf-8")
+    assert log.count(DENIAL) == 1
+    if mode == "warn":
+        assert result.status == step_module.StepStatus.COMPLETED, result.error
+        assert "permission_denied" in names and "blocked" not in s3
+        return
+    assert time.monotonic() - started < 15
+    assert result.status == step_module.StepStatus.FAILED
+    assert "s3 (blocked by permissions)" in result.error
+    assert s3["blocked"] is True and s3["exit_code"] is None and s3["attempts"] == 1
+    assert 'SPECKIT_INTEGRATION_FAKE_EXTRA_ARGS="--grant"' in s3["error"]
+    assert "blocked by permissions" in log
+    assert names == ["dispatch_started", "blocked", "task_done", "dispatch_finished", "member_finished"]
+    finished = next(e for e in events if e["event"] == "dispatch_finished" and e["member"] == "s3")
+    assert finished["blocked"] is True
+    time.sleep(2.5)
+    assert not (members["s3"] / "late-write").exists()
+
+
+def test_open_tasks_without_verification_are_incomplete(
+    workspace_setup, step_module, monkeypatch, dispatch_calls
+):
+    """Exit 0 with nothing done is not a completed member."""
+    central, members, feature = workspace_setup
+    (feature / "tasks" / "s3.md").write_text("- [ ] T001 implement\n", encoding="utf-8")
+    patch_integration(monkeypatch, dispatch_calls, leave_open={S3})
+
+    result = run_step(step_module, central, feature, verify_retries=2)
+
+    assert result.status == step_module.StepStatus.FAILED
+    assert "s3 (1 task(s) still open)" in result.error
+    s3 = {r["repo"]: r for r in result.output["results"]}["s3"]
+    assert (s3["status"], s3["attempts"], s3["verification"]["status"]) == ("failed", 1, "incomplete")
+    assert "1 task(s) are still open after 1 dispatch(es): T001" in s3["error"]
 
 
 def test_passing_checks_with_open_tasks_are_incomplete(
@@ -1725,7 +2028,7 @@ def test_unset_or_blank_expression_settings_use_defaults(step_module, inputs):
     fields = (
         "feature", "repos", "command", "model", "max_concurrency", "dispatch_timeout", "verify_retries",
         "skip_completed", "persist_feature", "stop_on_failure", "dry_run", "bootstrap", "missing",
-        "dispatch", "phase", "through_wave",
+        "dispatch", "phase", "through_wave", "on_permission_denied", "idle_warning",
     )
     settings = step_module.MultiRepoImplementStep._resolve_settings(
         {field: "{{ inputs.value }}" for field in fields},
@@ -1738,6 +2041,8 @@ def test_unset_or_blank_expression_settings_use_defaults(step_module, inputs):
         "model": None,
         "max_concurrency": 1,
         "dispatch_timeout": 3600,
+        "on_permission_denied": "fail",
+        "idle_warning": 300,
         "verify_retries": 0,
         "skip_completed": True,
         "persist_feature": False,

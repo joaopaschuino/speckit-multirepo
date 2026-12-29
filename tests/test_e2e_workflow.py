@@ -130,8 +130,6 @@ def test_install_run_and_resume(central):
 
     # -- first run: lambda fails (sentinel), run fails ---------------------
     (lambda_repo / "fail-agent").write_text("", encoding="utf-8")
-    # s3 (no Verification section) leaves its task open, so resume re-runs it.
-    (root / "repo-s3" / "leave-open").write_text("", encoding="utf-8")
     result = invoke_specify(
         [
             "workflow", "run", "multirepo",
@@ -182,20 +180,16 @@ def test_install_run_and_resume(central):
     assert state["status"] == "completed"
     implement = state["step_results"]["implement"]
     per_repo = {r["repo"]: r for r in implement["output"]["results"]}
-    assert all(r["status"] == "completed" for r in per_repo.values())
+    assert {r: per_repo[r]["status"] for r in per_repo} == {"s3": "skipped", "lambda": "completed"}
     assert implement["output"]["verification_report_html"] == str(html_path)
     html = html_path.read_text(encoding="utf-8")
     assert "Implementation: <span class=\"badge ok\">completed</span>" in html
     assert "Nothing requires attention." in html
     assert f"specify workflow status {RUN_ID}" in html
-    # The resumed dispatch re-ran s3 too (idempotent no-op expectation) and
-    # then lambda.
+    # s3 is checked off, so the resumed run dispatched only lambda.
     log = read_agent_log(Path(os.environ["FAKE_AGENT_LOG"]))
-    assert len(log) == 4
-    for s3_call, lambda_call in ((log[0], log[1]), (log[2], log[3])):
-        assert "tasks/s3.md" in s3_call["args"]
-        assert "governance/s3.md" in s3_call["args"]
-        assert "governance/lambda.md" in lambda_call["args"]
+    assert len(log) == 3
+    assert "governance/lambda.md" in log[2]["args"]
 
 
 def test_multirepo_check_reports_without_dispatch(central):
@@ -847,3 +841,34 @@ def test_multirepo_bootstrap_clones_missing_members(central, tmp_path):
     assert output["gitignore"] == ["/members/glue/"]
     assert "/members/glue/" in (root / ".gitignore").read_text(encoding="utf-8")
     assert not Path(os.environ["FAKE_AGENT_LOG"]).exists()  # nothing dispatched
+
+
+@pytest.mark.parametrize("concurrency", ["1", "2"])
+def test_devin_permission_denial_aborts_through_the_real_integration(central, monkeypatch, concurrency):
+    root, feature, _lambda_repo = central
+    install_components()
+    s3 = root / "repo-s3"
+    (s3 / ".specify" / "integration.json").write_text(json.dumps({"integration": "devin"}), encoding="utf-8")
+    skill = s3 / ".devin" / "skills" / "speckit-multirepo-implement"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("# Implement\n", encoding="utf-8")
+    (s3 / "deny-agent").write_text("", encoding="utf-8")
+    monkeypatch.setenv(
+        "SPECKIT_INTEGRATION_DEVIN_EXECUTABLE", str(PACKAGE_ROOT / "tests" / "fixtures" / "fake-agent.sh")
+    )
+    workflow = root / ".specify" / "workflows" / "multirepo" / "workflow.yml"
+    text = workflow.read_text(encoding="utf-8")
+    workflow.write_text(
+        text.replace("type: multirepo-implement\n", f"type: multirepo-implement\n    max_concurrency: {concurrency}\n"),
+        encoding="utf-8",
+    )
+
+    result = invoke_specify(
+        ["workflow", "run", "multirepo", "-i", "confirm=approve", "-i", "review=approve",
+         "-i", "feature=specs/001-demo"]
+    )
+
+    assert result.exit_code == 1, result.output
+    member = read_run_state(root)["step_results"]["implement"]["output"]["results"][0]
+    assert member["blocked"] is True, member
+    assert "--permission-mode dangerous" in member["error"]
