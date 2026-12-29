@@ -280,12 +280,9 @@ def run_observed(
         stop.set()
         for reader, lock in readers:
             if nonblocking:
-                reader.join()
-            else:
-                # A raw read may still be pending; synchronize with forwarding,
-                # not the read. The reader closes its pipe when the read ends.
-                with lock:
-                    pass
+                reader.join(POLL_SECONDS)
+            elif lock.acquire(timeout=POLL_SECONDS):
+                lock.release()
 
     output: dict[str, Any] = {}
     for name, chunks in captured.items():

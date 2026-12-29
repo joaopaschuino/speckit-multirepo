@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import subprocess
@@ -10,6 +11,7 @@ import threading
 import time
 from pathlib import Path
 from threading import Barrier
+from types import SimpleNamespace
 
 import pytest
 
@@ -1658,6 +1660,36 @@ def test_background_process_holding_the_pipes_does_not_block(step_module, tmp_pa
 
     assert completed.returncode == 0
     assert time.monotonic() - started < 4
+
+
+@pytest.mark.parametrize("nonblocking", [True, False])
+def test_dispatch_returns_even_when_live_output_is_blocked(step_module, tmp_path, monkeypatch, nonblocking):
+    dispatch = step_module.dispatch
+    monitor = make_monitor(step_module, tmp_path)
+    writing = threading.Event()
+    release = threading.Event()
+
+    def blocked_write(_fd, data):
+        writing.set()
+        release.wait()
+        return len(data)
+
+    monkeypatch.setattr(dispatch, "os", SimpleNamespace(
+        name="posix" if nonblocking else "other", set_blocking=os.set_blocking, write=blocked_write,
+    ))
+    monkeypatch.setattr(dispatch, "DRAIN_SECONDS", 0.5)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            result = pool.submit(
+                dispatch.run_observed, ["sh", "-c", "echo live"],
+                monitor=monitor, timeout=10, stderr=subprocess.DEVNULL,
+            )
+            assert writing.wait(3)
+            assert result.result(timeout=3).returncode == 0
+        finally:
+            release.set()
+            monitor.close()
 
 
 @pytest.mark.parametrize("capture_output", [False, True])
