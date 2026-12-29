@@ -362,6 +362,8 @@ of its own git repository, never for mono-repo subdirectories — and
   max_concurrency: 1                # per-wave parallelism (captured output)
   dispatch_timeout: 3600            # seconds, every dispatch (sequential and parallel) and every check
   verify_retries: 0                 # re-dispatches after a failed verification, with the failure log
+  on_permission_denied: fail        # warn: let the agent go on after a denied tool call
+  idle_warning: 300                 # seconds without output or file change before an `idle` event
   skip_completed: true              # skip members whose tasks are all [x] (and whose checks pass)
   persist_feature: false            # keep feature.json in members
   stop_on_failure: true             # halt before the next wave on failure
@@ -385,7 +387,7 @@ Output (usable in later steps / gates via `{{ steps.implement.output.* }}`):
 `command` (the dispatched command), `workspace` (the workspace id),
 `feature`, `waves` (list of member-id lists), `results` (per-member
 `repo`, `wave`, `status` completed|failed|skipped|missing|not-ready,
-`exit_code`, `tasks_file`, `attempts`, `timed_out`, `governance` (bundle path),
+`exit_code`, `tasks_file`, `attempts`, `timed_out`, `blocked`, `governance` (bundle path),
 `dispatch` (external mode only), `dispatch_log` (for headless dispatch), and `verification` —
 `status` verified|incomplete|failed|skipped plus each command's `exit_code`,
 `expected_exit`, `status`, and log tail), `failed`, `missing`, `not_ready`,
@@ -416,10 +418,42 @@ dispatch: `SPECIFY_FEATURE_DIRECTORY=<central feature dir>` and
 tasks file is passed as the command argument, not as an environment variable,
 so concurrent waves cannot race on it — followed by the member's governance
 bundle (all constitution layers assembled into one file), also as an argument.
-`dispatch_timeout` bounds every dispatch: parallel (captured) dispatches
-natively, sequential (streamed) ones through a watchdog that kills the agent
-process once the timeout elapses — the member is then `failed` with
-`timed_out: true`, so an unattended run never hangs on one agent.
+`dispatch_timeout` bounds every dispatch, sequential (streamed) and parallel
+(captured) alike: the agent's process tree is killed once it elapses — the
+member is then `failed` with `timed_out: true`, so an unattended run never
+hangs on one agent.
+
+### Following a dispatch
+
+While an agent runs, its output is appended live to
+`<feature>/verification/<member>.dispatch.log`, and every member reports to
+`<feature>/verification/events.jsonl` (one JSON object per line):
+
+| Event | Meaning |
+|-------|---------|
+| `dispatch_started`, `dispatch_finished` | one attempt; the latter has `exit_code`, `timed_out` and, when killed for a denial, `blocked` |
+| `task_done` | a task was checked off (`task`) |
+| `heartbeat` | every 30 s: `elapsed` seconds, and `idle` seconds without output or file change |
+| `idle` | `idle` reached `idle_warning`; nothing is killed, a long build can be silent too |
+| `blocked`, `permission_denied` | the agent CLI denied a tool call (`fail` / `warn`) |
+| `verification_started`, `verification_finished`, `member_finished` | objective checks and the member's result |
+
+### Agent permissions
+
+A headless agent cannot ask for approval: without permission flags, edits or
+commands are denied and the agent may still exit 0. Grant them per
+integration, preferably in an isolated environment, since this approves every
+tool call:
+
+```sh
+export SPECKIT_INTEGRATION_DEVIN_EXTRA_ARGS="--permission-mode dangerous"
+export SPECKIT_INTEGRATION_CLAUDE_EXTRA_ARGS="--dangerously-skip-permissions"
+```
+
+With `devin`, the first denial kills the agent and fails the member
+(`blocked: true`) without retries; `on_permission_denied: warn` lets it go on.
+Other agent CLIs are not detected: their members end as `incomplete`, failed
+verification, or a timeout.
 
 ### Dispatch and objective verification (router / worker)
 
@@ -449,7 +483,8 @@ For each member, in dependency-wave order, the step:
 3. records `verification: verified` (all exit codes as expected), `failed`,
    or `skipped` (no section / no commands, or the dispatch itself failed),
    and sets the row's Status to `verified`, `failed`, or `completed`
-   (dispatched fine, nothing to verify);
+   (dispatched fine, nothing to verify). An agent that exits 0 but leaves
+   tasks open makes the member `incomplete`, with or without checks;
 4. on a failed verification with `verify_retries: N`, writes
    `<feature>/verification/<member>.feedback.md` (each failing command, its
    exit code, and output tail) and re-dispatches the agent with that file as
@@ -942,18 +977,19 @@ in scripts installed by Spec Kit core.
   trivial one, so review the generated `## Verification` sections. Commands
   run in the member repository with the orchestrator's privileges — treat
   task files like any other code you execute
-- The sequential-mode watchdog relies on the integration launching its agent
-  through `subprocess.run` (true for the Spec Kit base integration); a
-  custom integration that spawns processes differently is bounded only in
-  parallel mode. The agent stays in the orchestrator's process group, so
-  the terminal, Ctrl+C, Ctrl+Z and hang-ups behave as without the watchdog.
+- The watchdog, live log and progress events rely on the integration launching
+  its agent through `subprocess.run` (true for the Spec Kit base
+  integration); a custom integration that spawns processes differently is
+  bounded only in parallel mode, and logged when it ends. The agent's output
+  is piped, so it does not see a terminal on stdout/stderr. It stays in the
+  orchestrator's process group, so Ctrl+C, Ctrl+Z and hang-ups behave as
+  usual.
   On timeout the agent is frozen and its process tree is killed —
   descendants first (found through parent/child links, so also those that
   moved to another process group or session), then the agent. Descendants
   already re-parented to init (double-forked daemons, background services
   detached with `&` from a shell that has since exited) are out of reach
-  and can survive the timeout. Parallel (captured) dispatches are bounded by
-  the core, which kills only the agent process
+  and can survive the timeout
 - No automatic cross-repo contract synchronization (contract-check members
   verify, they do not sync): follow the
   [contract-driven development guide](https://github.com/github/spec-kit/blob/main/docs/guides/contract-driven-development.md)

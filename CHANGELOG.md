@@ -21,8 +21,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   events, which the chat orchestrator polls and the HTML verification report
   lists as drill-down sources.
 
+- While a dispatched agent runs, its output is appended live to the dispatch
+  log and `events.jsonl` receives `task_done`, `heartbeat` and `idle` events
+  (`idle_warning`, default 300 s).
+- `on_permission_denied` (default `fail`): when the `devin` CLI reports a
+  denied tool call, the agent is killed at once and the member fails with
+  `blocked: true` instead of running until it gives up or times out.
+
 ### Changed
 
+- A member dispatched through the CLI whose agent exits 0 but leaves tasks
+  open is now `incomplete` (failed) even without a `## Verification` section;
+  it used to be `completed`.
+- Sequential dispatches now pipe the agent's output through the orchestrator
+  (still shown live), so the agent no longer sees a terminal on stdout/stderr.
 - `speckit.multirepo.implement` now requires workers to execute tasks directly
   in headless mode without delegating implementation. Mandatory extension hooks
   still run as part of the command protocol.

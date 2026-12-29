@@ -42,6 +42,14 @@ inputs:
     type: string
     required: false
     prompt: "Seconds before a member dispatch or verification command is killed (default 3600; applies to sequential and parallel waves)"
+  on_permission_denied:
+    type: string
+    required: false
+    prompt: "What to do when a dispatched agent has a tool call denied: fail (default, kill it at once) or warn (let it go on)"
+  idle_warning:
+    type: string
+    required: false
+    prompt: "Seconds without agent output or file changes before an idle event is reported (default 300; nothing is killed)"
   confirm:
     type: string
     required: false
@@ -69,6 +77,8 @@ steps:
     missing: "{{ inputs.missing }}"
     verify_retries: "{{ inputs.verify_retries }}"
     dispatch_timeout: "{{ inputs.dispatch_timeout }}"
+    on_permission_denied: "{{ inputs.on_permission_denied }}"
+    idle_warning: "{{ inputs.idle_warning }}"
 
   - id: review
     type: gate

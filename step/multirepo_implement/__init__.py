@@ -23,6 +23,8 @@ Configuration (all fields optional)::
       bootstrap: false                  # clone absent members from their url instead
       missing: error                    # error | skip for locally-absent members
       verify_retries: 0                 # re-dispatches after a failed verification
+      on_permission_denied: fail        # warn: let the agent go on after a denied tool call
+      idle_warning: 300                 # seconds without output or file change before `idle`
       model: ""                         # model for every dispatched agent (default: the integration's)
       dispatch: cli                     # external: caller dispatches; the step verifies
       phase: all                        # external previews: bundles or skip_completed precheck
@@ -48,6 +50,14 @@ verification report.
 
 ``dispatch_timeout`` bounds every agent dispatch — captured (parallel) and
 streamed (sequential) alike — and every verification command.
+
+While an agent runs, its output goes live to ``<member>.dispatch.log`` and
+``verification/events.jsonl`` receives ``task_done``, ``heartbeat`` and
+``idle`` events. An agent CLI that reports a denied tool call (see
+:data:`.dispatch.PERMISSION_DENIALS`) is killed at once and the member fails
+(``blocked``), unless ``on_permission_denied: warn``. A member whose agent
+exits 0 but leaves tasks open is ``incomplete``, with or without a
+``## Verification`` section.
 
 The step keeps the Status column of the orchestration page
 (``<feature>/tasks.md``) current: ``dispatched`` before an agent runs, then
@@ -107,12 +117,12 @@ import json
 import os
 import subprocess
 import sys
-import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -139,6 +149,7 @@ from .contract import (
     VerificationOutcome,
     VerificationStatus,
 )
+from .dispatch import DispatchMonitor, observed_dispatch
 from .report_html import write_report_html
 from .settings import SETTINGS, SettingError, is_expression
 from .tasks import all_tasks_done, has_task_checkboxes, is_marked_ready, open_task_ids
@@ -146,7 +157,6 @@ from .validation import UnsafeArgumentError, validate_command_name, validate_mod
 from .verification import (
     VERIFICATION_DIR,
     _STATUS_LOCK,
-    kill_process_tree,
     parse_verification,
     run_verification,
     update_orchestration_status,
@@ -175,8 +185,14 @@ def _emit_event(events_path: Path, **fields: Any) -> None:
     detail: str | None
     if fields["event"] == "dispatch_finished":
         detail = "timed out" if fields["timed_out"] else f"exit {fields['exit_code']}"
+        if fields.get("blocked"):
+            detail = "blocked by permissions"
+    elif fields["event"] == "heartbeat":
+        detail = f"{fields['elapsed']}s elapsed, idle {fields['idle']}s"
+    elif fields["event"] == "idle":
+        detail = f"no output or file change for {fields['idle']}s"
     else:
-        detail = fields.get("status")
+        detail = fields.get("status") or fields.get("task") or fields.get("reason")
     suffix = f" ({detail})" if detail is not None else ""
     with _STATUS_LOCK:
         with suppress(OSError), events_path.open("a", encoding="utf-8") as log:
@@ -726,6 +742,8 @@ class MultiRepoImplementStep(StepBase):
 
     @staticmethod
     def _failure_label(result: MemberResult) -> str:
+        if result.get("blocked"):
+            return "blocked by permissions"
         if result.get("timed_out"):
             return "timed out"
         verification = result.get("verification")
@@ -1023,7 +1041,7 @@ class MultiRepoImplementStep(StepBase):
                 result["status"] = "completed"
             return result
 
-        if not precheck and (commands or (external and member.id not in verify_only)):
+        if not precheck and (commands or member.id not in verify_only):
             try:
                 if commands:
                     verification_dir.mkdir(parents=True, exist_ok=True)
@@ -1113,12 +1131,16 @@ class MultiRepoImplementStep(StepBase):
                 if feedback is not None:
                     args = f"{args} {feedback}"
                 emit("dispatch_started", attempt)
-                dispatched = self._run_dispatch(impl, settings, member, args, result, dispatch_log_path)
+                dispatched = self._run_dispatch(
+                    impl, settings, member, args, result, dispatch_log_path, tasks_path,
+                    partial(emit, attempt=attempt),
+                )
                 emit(
                     "dispatch_finished",
                     attempt,
                     exit_code=result["exit_code"],
                     timed_out=result.get("timed_out", False),
+                    **({"blocked": True} if result.get("blocked") else {}),
                 )
                 if not dispatched:
                     result["status"] = "failed"
@@ -1126,7 +1148,7 @@ class MultiRepoImplementStep(StepBase):
                         result["verification"] = not_verified("dispatch failed")
                     return finish("failed")
             if not commands:
-                open_tasks = self._open_tasks(tasks_path) if external else []
+                open_tasks = self._open_tasks(tasks_path)
                 if not open_tasks:
                     result["status"] = "completed"
                     result["verification"] = not_verified("no '## Verification' section")
@@ -1135,7 +1157,7 @@ class MultiRepoImplementStep(StepBase):
                     "status": "incomplete",
                     "commands": [],
                     "open_tasks": open_tasks,
-                    "label": "after external dispatch",
+                    "label": "after external dispatch" if external else f"after dispatch {attempt}",
                 }
                 result["verification"] = outcome
             else:
@@ -1180,23 +1202,44 @@ class MultiRepoImplementStep(StepBase):
         args: str,
         result: MemberResult,
         dispatch_log_path: Path,
+        tasks_path: Path,
+        emit: Callable[..., None],
     ) -> bool:
         """Dispatch the member's agent once; record exit code/error in *result*."""
         # Sequential waves stream agent output live; parallel waves capture
-        # (interleaved streams would be unreadable). Both are bounded by
-        # dispatch_timeout: captured dispatches natively, streamed ones by
-        # the watchdog (the core does not time-bound streamed dispatches).
+        # (interleaved streams would be unreadable). Both are observed: logged
+        # as it arrives, bounded by dispatch_timeout and watched for denials.
         stream = settings["max_concurrency"] <= 1
         timeout = settings["dispatch_timeout"]
         started = datetime.now(UTC).isoformat()
         result["exit_code"] = None
         result.pop("error", None)
         result.pop("timed_out", None)
+        result.pop("blocked", None)
         dispatch: dict[str, Any] = {}
+        try:
+            with dispatch_log_path.open("a", encoding="utf-8") as log:
+                log.write(
+                    f"\n### attempt {result.get('attempts', 0)}\n"
+                    f"{started} · wave {result['wave']}\n"
+                    f"Command: {settings['command']} {args}\n"
+                )
+            monitor = DispatchMonitor(
+                integration=result["integration"] or "",
+                abort_on_denial=settings["on_permission_denied"] == "fail",
+                log_path=dispatch_log_path,
+                tasks_path=tasks_path,
+                member_path=member.path,
+                idle_warning=settings["idle_warning"],
+                emit=emit,
+            )
+        except OSError as exc:
+            result["error"] = f"cannot write dispatch log: {exc}"
+            return False
         try:
             command = validate_command_name(settings["command"])
             model = validate_model_name(settings["model"]) if settings["model"] is not None else None
-            with streaming_watchdog(timeout if stream else None):
+            with observed_dispatch(monitor, timeout):
                 dispatch = impl.dispatch_command(
                     command,
                     args=args,
@@ -1209,10 +1252,20 @@ class MultiRepoImplementStep(StepBase):
             dispatch.update(timed_out=True, stdout=exc.stdout, stderr=exc.stderr)
         except Exception as exc:  # noqa: BLE001 -- aggregate per member
             result["error"] = f"{type(exc).__name__}: {exc}"
+        finally:
+            monitor.close()
 
-        exit_code = dispatch.get("exit_code")
+        blocked = monitor.abort.is_set()
+        exit_code = None if blocked else dispatch.get("exit_code")
         result["exit_code"] = exit_code
-        if dispatch.get("timed_out"):
+        if blocked:
+            result["blocked"] = True
+            result["error"] = (
+                "agent blocked by permissions: a tool call was denied. Set "
+                f"{monitor.remedy} (approves every tool call; prefer an isolated "
+                "environment) or on_permission_denied=warn"
+            )
+        elif dispatch.get("timed_out"):
             result["timed_out"] = True
             result["error"] = f"dispatch timed out after {timeout}s (dispatch_timeout)"
         elif exit_code != 0 and (stderr := (dispatch.get("stderr") or "").strip()):
@@ -1220,14 +1273,11 @@ class MultiRepoImplementStep(StepBase):
 
         try:
             with dispatch_log_path.open("a", encoding="utf-8") as log:
-                log.write(
-                    f"\n### attempt {result.get('attempts', 0)}\n"
-                    f"{started} · wave {result['wave']}\n"
-                    f"Command: {settings['command']} {args}\n"
-                )
-                if result.get("timed_out") or (not dispatch and result.get("error")):
-                    log.write(f"[{result['error']}]\n")
-                for stream_name in ("stdout", "stderr"):
+                if blocked or result.get("timed_out") or (not dispatch and result.get("error")):
+                    log.write(f"\n[{result['error']}]\n")
+                # Process output was logged live; an integration that does not
+                # go through subprocess.run only returns it.
+                for stream_name in () if monitor.observed else ("stdout", "stderr"):
                     output = dispatch.get(stream_name) or ""
                     if isinstance(output, bytes):
                         output = output.decode("utf-8", errors="replace")
@@ -1236,7 +1286,7 @@ class MultiRepoImplementStep(StepBase):
         except OSError as exc:
             result.setdefault("error", f"cannot write dispatch log: {exc}")
             return False
-        return exit_code == 0 and not result.get("timed_out", False)
+        return not blocked and exit_code == 0 and not result.get("timed_out", False)
 
     @staticmethod
     def _open_tasks(tasks_path: Path) -> list[str]:
@@ -1277,73 +1327,6 @@ class MultiRepoImplementStep(StepBase):
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = previous
-
-
-@contextmanager
-def streaming_watchdog(timeout: float | None) -> Iterator[None]:
-    """Bound streamed agent dispatches by *timeout* seconds.
-
-    The core runs streamed dispatches with ``subprocess.run(...)`` and no
-    timeout (the user can Ctrl+C), which leaves an unattended sequential
-    run unbounded. While active, the timeout-less ``subprocess.run`` calls
-    made **by the current thread** are replaced by :func:`run_with_watchdog`:
-    the agent stays in the orchestrator's process group (terminal, Ctrl+C,
-    Ctrl+Z and hang-up behave as without the watchdog), and when *timeout*
-    elapses its process tree — descendants first, then the agent — is killed
-    and ``subprocess.TimeoutExpired`` is raised to the step. Calls from other
-    threads, and calls that already carry a timeout, are left untouched.
-    """
-    if timeout is None:
-        yield
-        return
-    original = subprocess.run
-    owner = threading.get_ident()
-
-    def guarded_run(*popenargs: Any, **kwargs: Any) -> Any:
-        if threading.get_ident() == owner and kwargs.get("timeout") is None:
-            return run_with_watchdog(*popenargs, timeout=timeout, **kwargs)
-        return original(*popenargs, **kwargs)
-
-    subprocess.run = guarded_run
-    try:
-        yield
-    finally:
-        subprocess.run = original
-
-
-def run_with_watchdog(
-    *popenargs: Any, timeout: float, **kwargs: Any
-) -> subprocess.CompletedProcess:
-    """``subprocess.run`` equivalent that kills the whole process tree.
-
-    ``subprocess.run`` kills only its direct child on timeout, so a build or
-    test process the agent spawned would keep writing to the member
-    repository after the member is marked failed. Here, on timeout (or an
-    interrupt such as Ctrl+C), the child's descendants are killed first,
-    then the child (see :func:`kill_process_tree`).
-    """
-    kwargs.pop("timeout", None)
-    stdin_data = kwargs.pop("input", None)
-    check = kwargs.pop("check", False)
-    if kwargs.pop("capture_output", False):
-        kwargs["stdout"] = subprocess.PIPE
-        kwargs["stderr"] = subprocess.PIPE
-    if stdin_data is not None:
-        kwargs["stdin"] = subprocess.PIPE
-    with subprocess.Popen(*popenargs, **kwargs) as proc:
-        try:
-            stdout, stderr = proc.communicate(stdin_data, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            kill_process_tree(proc)
-            proc.wait()
-            raise subprocess.TimeoutExpired(proc.args, timeout) from None
-        except BaseException:
-            kill_process_tree(proc)
-            proc.wait()
-            raise
-    if check and proc.returncode:
-        raise subprocess.CalledProcessError(proc.returncode, proc.args, stdout, stderr)
-    return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
 
 
 def read_feature_directory_safe(project_root: Path) -> str:

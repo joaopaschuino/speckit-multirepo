@@ -108,6 +108,8 @@ SETTINGS: dict[str, Callable[[Any], Any]] = {
     "max_concurrency": _integer(1, minimum=1),
     "dispatch_timeout": _integer(3600, minimum=1),
     "verify_retries": _integer(0, minimum=0),
+    "on_permission_denied": _choice("fail", "warn"),
+    "idle_warning": _integer(300, minimum=1),
     "skip_completed": _boolean(True),
     "persist_feature": _boolean(False),
     "stop_on_failure": _boolean(True),

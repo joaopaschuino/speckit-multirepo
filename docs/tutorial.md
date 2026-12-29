@@ -171,9 +171,11 @@ specify workflow run multirepo \
 ```
 
 > **Agent permissions**: headless agents may need permission flags — e.g.
+> `SPECKIT_INTEGRATION_DEVIN_EXTRA_ARGS="--permission-mode dangerous"` or
 > `SPECKIT_INTEGRATION_CLAUDE_EXTRA_ARGS="--dangerously-skip-permissions"`.
 > Other agents have equivalents (`--yolo`, `--always-approve`, …); see
-> `docs/reference/integrations.md` in the Spec Kit repository.
+> `docs/reference/integrations.md` in the Spec Kit repository. These approve
+> every tool call, so prefer an isolated environment.
 
 ## 6. Inspect the results
 
@@ -232,7 +234,8 @@ orchestrator.
 | `Member validation failed ... does not support non-interactive CLI dispatch` | That agent has no headless mode; pick another integration for the member |
 | `No workspace members participate in this feature` | No `tasks/<member>.md` under the feature directory — run `/speckit.multirepo.tasks` |
 | `Feature directory not found` | Bad `feature` input — pass `-i feature=specs/001-<slug>` |
-| Agent starts then fails on permissions | Set the integration's extra-args env var (see step 5 note) |
+| `blocked by permissions`, or the agent exits 0 leaving tasks open | Set the integration's extra-args env var (see step 5 note) |
+| A dispatch seems stuck | Follow `verification/events.jsonl` (`heartbeat`, `idle`) and `verification/<member>.dispatch.log` |
 | Dispatch order looks wrong | Waves come from `depends_on` in `workspace.yml` — the tasks.md table is only a mirror |
 
 ## Where to go next
